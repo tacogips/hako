@@ -35,7 +35,7 @@ description = "Run SQLite, linkage, embedding, consumer and search checks with p
 depends = ["test:sqlite", "test:embedded", "test:consumer", "test:search"]
 
 [tasks.test]
-depends = ["test:public", "test:lean", "test:quint"]
+depends = ["verify:packages", "test:public", "test:lean", "test:quint"]
 
 [tasks."test:sqlite"]
 depends = ["build:sqlite"]
@@ -76,3 +76,11 @@ run = [
   ".raven/hako-regression tests/regression/hit-id.itf.json",
   "RAVEN_RUNNER=search/replay .raven/raven quint test search/index.qnt safe 100 60 12345",
 ]
+
+[tasks."verify:packages"]
+depends = ["build:sqlite"]
+run = '''
+set -eu
+deps=.agents/skills/odin-package-design/scripts/deps.py
+python .agents/skills/odin-package-design/scripts/deps.py tests/consumer --collection hako=. --require search --forbid search/replay
+'''
