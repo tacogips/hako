@@ -1,0 +1,42 @@
+[tools]
+python = "3.13.18"
+odin = "dev-2026-12"
+node = "24.22.1"
+java = "temurin-21.0.13.1+2.0.LTS"
+"npm:@informalsystems/quint" = "0.35.0"
+
+[settings]
+npm.package_manager = "npm"
+[tools."github:leanprover/lean4"]
+version = "4.36.0"
+strip_components = 1
+bin_path = "bin"
+filter_bins = ["lean", "lake"]
+
+[tools."github:leanprover/lean4".platforms]
+macos-x64 = { asset_pattern = "lean-*-darwin.tar.zst" }
+macos-arm64 = { asset_pattern = "lean-*-darwin_aarch64.tar.zst" }
+linux-x64 = { asset_pattern = "lean-*-linux.tar.zst" }
+linux-arm64 = { asset_pattern = "lean-*-linux_aarch64.tar.zst" }
+windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
+
+[tasks."build:raven"]
+run = [
+  "mkdir -p .raven",
+  "odin build vendor/raven/cli -out:.raven/raven",
+  ".raven/raven self-link .raven",
+]
+
+[tasks."build:sqlite"]
+run = "python scripts/sqlite.py"
+
+[tasks.test]
+depends = ["test:sqlite"]
+
+[tasks."test:sqlite"]
+depends = ["build:sqlite"]
+run = [
+  "odin build tests/sqlite -vet -out:.raven/sqlite-check",
+  ".raven/sqlite-check",
+  "python scripts/audit.py .raven/sqlite-check",
+]
