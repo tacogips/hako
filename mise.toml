@@ -31,7 +31,7 @@ run = [
 run = "python scripts/sqlite.py"
 
 [tasks.test]
-depends = ["test:sqlite", "test:embedded", "test:consumer", "test:search"]
+depends = ["test:sqlite", "test:embedded", "test:consumer", "test:search", "test:lean", "test:quint"]
 
 [tasks."test:sqlite"]
 depends = ["build:sqlite"]
@@ -59,3 +59,16 @@ run = [
 [tasks."test:search"]
 depends = ["build:sqlite"]
 run = "odin test search -vet -out:.raven/search-tests"
+
+[tasks."test:lean"]
+depends = ["build:raven"]
+run = ".raven/raven lean prove search/Query.lean"
+
+[tasks."test:quint"]
+depends = ["build:raven", "build:sqlite"]
+run = [
+  ".raven/raven quint check search/index.qnt",
+  "odin build search/replay -vet -vet-packages:main,search -out:.raven/hako-regression",
+  ".raven/hako-regression tests/regression/hit-id.itf.json",
+  "RAVEN_RUNNER=search/replay .raven/raven quint test search/index.qnt safe 100 60 12345",
+]

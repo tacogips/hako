@@ -1,0 +1,87 @@
+{
+  "#meta": {
+    "format": "ITF",
+    "source": "search/index.qnt",
+    "description": "One upsert exercises replay of a borrowed hit id before release."
+  },
+  "vars": [
+    "page",
+    "posts",
+    "word",
+    "op",
+    "scope",
+    "batch",
+    "kind",
+    "accepted",
+    "rows",
+    "id"
+  ],
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "accepted": true,
+      "batch": [],
+      "id": "",
+      "kind": "",
+      "op": "init",
+      "page": {
+        "#bigint": "0"
+      },
+      "posts": {
+        "#set": []
+      },
+      "rows": {
+        "#map": []
+      },
+      "scope": "",
+      "word": ""
+    },
+    {
+      "#meta": {
+        "index": 1
+      },
+      "accepted": true,
+      "batch": [],
+      "id": "m2",
+      "kind": "message",
+      "op": "upsert",
+      "page": {
+        "#bigint": "1"
+      },
+      "posts": {
+        "#set": [
+          {
+            "id": "m2",
+            "kind": "message",
+            "page": {
+              "#bigint": "1"
+            },
+            "scope": "s2",
+            "word": "old"
+          }
+        ]
+      },
+      "rows": {
+        "#map": [
+          [
+            {
+              "id": "m2",
+              "kind": "message",
+              "scope": "s2"
+            },
+            {
+              "page": {
+                "#bigint": "1"
+              },
+              "word": "old"
+            }
+          ]
+        ]
+      },
+      "scope": "s2",
+      "word": "old"
+    }
+  ]
+}

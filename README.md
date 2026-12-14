@@ -34,3 +34,29 @@ for source revision, flags, compiler and SHA-256 hashes. See also
 From a Hako checkout, run `mise run test:sqlite` for the engine and link
 checks or `mise run test:embedded` for the example. For verification with
 Raven, also initialize `vendor/raven` and run `mise run test`.
+
+## Search behavior
+
+- Identify a record by its scope, kind and id. Use `.Document` for general
+  text. Index titles, body, tags and context. Metadata is returned verbatim.
+- Terms are literal. The first stage combines terms with AND and ranks them
+  with BM25 weights of 3 for titles, 2 for tags and 1 for body and context.
+  Set `relaxed = true` to include partial matches.
+- Japanese substrings of three or more Unicode scalars use the FTS5 trigram
+  index. One- and two-scalar queries scan the filtered rows. Narrow the scope
+  or apply a page filter to limit that cost. This is substring search without
+  morphological analysis or kana conversion.
+- Highlight spans are half-open byte offsets into the selected original
+  field. Use them before freeing the hits. The match count covers the field,
+  including matches outside the displayed snippet.
+- `open_file` creates a new index or reopens a compatible Hako database.
+  Close the handle only after its callers finish. A rebuild replaces one
+  scope and kind in a transaction.
+
+The [Lean model](search/Query.lean) covers phrase quoting and staged result
+merging. The native tests exercise SQLite, ranking, Japanese matches,
+file persistence, rollback, allocation ownership and caller-visible results.
+
+The [Quint model](search/index.qnt) checks that postings and stored records
+agree after writes. Raven replays 100 sampled histories of up to 60 steps
+against fresh in-memory Hako indexes, checking scoped queries after each step.
