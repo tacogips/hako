@@ -52,7 +52,8 @@ query :: proc(index: ^Index, q: Query) -> (hits: []Hit, err: Error) {
 
 	out := context.allocator
 	arena: mem.Dynamic_Arena
-	mem.dynamic_arena_init(&arena, out, out)
+	// Keep transient planning storage separate from the caller-owned result budget.
+	mem.dynamic_arena_init(&arena, index.allocator, index.allocator)
 	defer mem.dynamic_arena_destroy(&arena)
 	scratch := mem.dynamic_arena_allocator(&arena)
 
@@ -381,7 +382,16 @@ scan_rows :: proc(
 	}
 	bound := false
 	if via_trigram {
-		phrase := fts_phrase(needles[0].text)
+		// Keep MATCH bounded even for long pasted text. Every candidate
+		// still has to contain the complete original needle.
+		prefix := needles[0].text
+		for _, i in prefix {
+			if i >= 256 {
+				prefix = prefix[:i]
+				break
+			}
+		}
+		phrase := fts_phrase(prefix)
 		bound = bind_text(st, 1, phrase) && bind_scope(st, 2, q)
 	} else {
 		bound = bind_scope(st, 1, q)

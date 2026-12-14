@@ -190,6 +190,11 @@ parse_query :: proc(text: string) -> Parsed {
 	}
 }
 
+// SQLite ext/fts5/fts5Int.h truncates longer tokens. Route them through
+// verified literal matching to avoid treating a shared prefix as equality.
+@(private)
+FTS5_TOKEN_BYTES :: 32768
+
 @(private)
 add_term :: proc(terms: ^[dynamic]Term, text: string) {
 	folded := fold_runes(text)
@@ -198,7 +203,7 @@ add_term :: proc(terms: ^[dynamic]Term, text: string) {
 			return
 		}
 	}
-	append(terms, Term{text = text, folded = folded, usable = term_has_tokens(folded)})
+	append(terms, Term{text = text, folded = folded, usable = len(text) < FTS5_TOKEN_BYTES && term_has_tokens(folded)})
 }
 
 // A literal FTS5 phrase: surrounded by double quotes with each internal quote doubled.

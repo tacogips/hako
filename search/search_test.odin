@@ -8,7 +8,7 @@ import "core:strings"
 import "core:testing"
 import "core:unicode/utf8"
 
-@(private = "file")
+@(private)
 mk :: proc(
 	scope: string,
 	kind: Kind,
@@ -31,14 +31,14 @@ mk :: proc(
 	}
 }
 
-@(private = "file")
+@(private)
 open_ok :: proc(t: ^testing.T) -> ^Index {
 	ix, err := open_memory()
 	testing.expect_value(t, err, Error.None)
 	return ix
 }
 
-@(private = "file")
+@(private)
 put :: proc(t: ^testing.T, ix: ^Index, row: Record) {
 	testing.expect_value(t, upsert(ix, row), Error.None)
 }
@@ -56,7 +56,7 @@ ids_of :: proc(hits: []Hit) -> string {
 }
 
 // Runs a query and compares the ordered ids. Frees the result.
-@(private = "file")
+@(private)
 expect_ids :: proc(t: ^testing.T, ix: ^Index, q: Query, want: string, loc := #caller_location) {
 	hits, err := query(ix, q)
 	defer free_hits(hits)
@@ -65,7 +65,7 @@ expect_ids :: proc(t: ^testing.T, ix: ^Index, q: Query, want: string, loc := #ca
 	testing.expectf(t, got == want, "query %q: got [%s] want [%s]", q.text, got, want, loc = loc)
 }
 
-@(private = "file")
+@(private)
 q_of :: proc(scope: string, kind: Kind, text: string, relaxed := false, limit := 20) -> Query {
 	return Query{scope = scope, kind = kind, text = text, relaxed = relaxed, limit = limit}
 }
@@ -612,7 +612,7 @@ test_spans_overlap_touching_and_fields :: proc(t: ^testing.T) {
 
 FIXTURES :: ".raven/search-test-files"
 
-@(private = "file")
+@(private)
 fresh_dir :: proc(name: string) -> string {
 	dir := fmt.tprintf("%s/%s", FIXTURES, name)
 	os.remove_all(dir)

@@ -167,7 +167,7 @@ window_spans :: proc(
 	first := ranges[0]
 	lo := max(0, first[0] - width)
 	hi := min(n, first[1] + width)
-	list := make([dynamic]Span, out)
+	list := make([dynamic]Span)
 	cursor := lo
 	for r in ranges {
 		if r[1] <= lo {
