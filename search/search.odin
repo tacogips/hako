@@ -90,7 +90,6 @@ query :: proc(index: ^Index, q: Query) -> (hits: []Hit, err: Error) {
 collect :: proc(ix: ^Index, q: Query, p: Parsed) -> (merged: []Cand, err: Error) {
 	list := make([dynamic]Cand)
 	seen := make(map[string]struct{})
-	order_kind := q.kind
 
 	// Strict AND. A term without tokens would be dropped from the AND, so such
 	// queries rely on the literal substring path instead.
@@ -102,11 +101,11 @@ collect :: proc(ix: ^Index, q: Query, p: Parsed) -> (merged: []Cand, err: Error)
 			return nil, err
 		}
 		for c in strict {
-			c_ := c
-			c_.stage = .Strict
-			c_.coverage = 1
-			c_.score = -c.score
-			admit(&list, &seen, c_, q.limit)
+			item := c
+			item.stage = .Strict
+			item.coverage = 1
+			item.score = -c.score
+			admit(&list, &seen, item, q.limit)
 		}
 	}
 
@@ -123,7 +122,6 @@ collect :: proc(ix: ^Index, q: Query, p: Parsed) -> (merged: []Cand, err: Error)
 			return nil, err
 		}
 	}
-	_ = order_kind
 	return list[:], .None
 }
 
@@ -133,22 +131,24 @@ admit :: proc(list: ^[dynamic]Cand, seen: ^map[string]struct{}, c: Cand, limit: 
 	if len(list) >= limit {
 		return
 	}
-	if c.id in seen {
+	if c.id in seen^ {
 		return
 	}
-	seen[c.id] = {}
+	seen^[c.id] = {}
 	append(list, c)
 }
 
 @(private)
 bind_scope :: proc(st: Stmt, base: int, q: Query) -> bool {
-	filter := i64(1) if q.filter_page else i64(0)
-	return(
-		bind_text(st, base, q.scope) &&
-		bind_i64(st, base + 1, i64(q.kind)) &&
-		bind_i64(st, base + 2, filter) &&
-		bind_i64(st, base + 3, i64(q.page)) \
-	)
+	filter := i64(0)
+	if q.filter_page {
+		filter = 1
+	}
+	ok := bind_text(st, base, q.scope)
+	ok = ok && bind_i64(st, base + 1, i64(q.kind))
+	ok = ok && bind_i64(st, base + 2, filter)
+	ok = ok && bind_i64(st, base + 3, i64(q.page))
+	return ok
 }
 
 @(private)
@@ -220,7 +220,7 @@ relaxed_stage :: proc(
 		}
 		rank := 0
 		for c in raw {
-			if c.id in seen {
+			if c.id in seen^ {
 				continue
 			}
 			if rank >= RELAXED_PER_TERM {
@@ -278,6 +278,7 @@ Needle :: struct {
 
 @(private)
 Acc :: struct {
+	key:     string, // owned copy used as the map key
 	page:    u32,
 	whole:   bool,
 	matched: int,
@@ -368,8 +369,13 @@ scan_rows :: proc(
 	acc: ^map[string]Acc,
 	bufs: ^Folded4,
 ) -> Error {
-	sql: cstring = SQL_GRAM_ROWS if via_trigram else SQL_SCAN_ROWS
-	st, err := stmt_prepare(ix.db, sql)
+	st: Stmt
+	err: Error
+	if via_trigram {
+		st, err = stmt_prepare(ix.db, SQL_GRAM_ROWS)
+	} else {
+		st, err = stmt_prepare(ix.db, SQL_SCAN_ROWS)
+	}
 	if err != .None {
 		return err
 	}
@@ -392,7 +398,7 @@ scan_rows :: proc(
 			err = rc_error(rc)
 			break
 		}
-		err = note_row(st, q, needles, acc, bufs)
+		err = note_row(st, needles, acc, bufs)
 	}
 	ferr := stmt_close(&st)
 	if err == .None {
@@ -402,7 +408,7 @@ scan_rows :: proc(
 }
 
 @(private)
-note_row :: proc(st: Stmt, q: Query, needles: []Needle, acc: ^map[string]Acc, bufs: ^Folded4) -> Error {
+note_row :: proc(st: Stmt, needles: []Needle, acc: ^map[string]Acc, bufs: ^Folded4) -> Error {
 	id, ierr := col_view(st, 0)
 	if ierr != .None {
 		return ierr
@@ -414,7 +420,7 @@ note_row :: proc(st: Stmt, q: Query, needles: []Needle, acc: ^map[string]Acc, bu
 		}
 		fold_into(&bufs.bufs[i], view)
 	}
-	entry, known := acc[id]
+	entry, known := acc^[id]
 	touched := false
 	for n in needles {
 		hit := false
@@ -442,11 +448,12 @@ note_row :: proc(st: Stmt, q: Query, needles: []Needle, acc: ^map[string]Acc, bu
 		if kerr != .None {
 			return kerr
 		}
+		entry.key = key
 		entry.page = u32(col_i64(st, 1))
-		acc[key] = entry
+		acc^[key] = entry
 		return .None
 	}
-	acc[id] = entry
+	acc^[entry.key] = entry
 	return .None
 }
 
@@ -476,20 +483,16 @@ hydrate :: proc(
 		key := Key{scope = q.scope, kind = q.kind, id = c.id}
 		rec, found, lerr := load_record(ix, key, out)
 		if lerr != .None || !found {
-			free_hits_in(made[:filled], out)
-			// Without the delete below the slice itself would leak when filled is 0.
-			if filled == 0 {
-				delete(made, out)
+			abort_hits(made, filled, out)
+			if lerr != .None {
+				return nil, lerr
 			}
-			return nil, lerr if lerr != .None else .Storage
+			return nil, .Storage
 		}
-		field, count, spans, herr: = highlight_with(rec, p, scratch, out)
+		field, count, spans, herr := highlight_with(rec, p, scratch, out)
 		if herr != .None {
 			free_record_in(&rec, out)
-			free_hits_in(made[:filled], out)
-			if filled == 0 {
-				delete(made, out)
-			}
+			abort_hits(made, filled, out)
 			return nil, herr
 		}
 		made[filled] = Hit {
@@ -504,6 +507,18 @@ hydrate :: proc(
 		filled += 1
 	}
 	return made, .None
+}
+
+// Releases the first `filled` hits and the backing array of a partly built result.
+@(private)
+abort_hits :: proc(made: []Hit, filled: int, allocator: mem.Allocator) {
+	for i in 0 ..< filled {
+		free_record_in(&made[i].record, allocator)
+		if len(made[i].spans) > 0 {
+			delete(made[i].spans, allocator)
+		}
+	}
+	delete(made, allocator)
 }
 
 @(private)

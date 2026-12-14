@@ -31,7 +31,7 @@ run = [
 run = "python scripts/sqlite.py"
 
 [tasks.test]
-depends = ["test:sqlite", "test:embedded", "test:consumer"]
+depends = ["test:sqlite", "test:embedded", "test:consumer", "test:search"]
 
 [tasks."test:sqlite"]
 depends = ["build:sqlite"]
@@ -55,3 +55,7 @@ run = [
   "odin build tests/consumer -collection:hako=. -vet -out:.raven/consumer",
   '.raven/consumer "$(mktemp -d .raven/consumer.XXXXXX)/index.db"',
 ]
+
+[tasks."test:search"]
+depends = ["build:sqlite"]
+run = "odin test search -vet -out:.raven/search-tests"
