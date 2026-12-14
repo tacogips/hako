@@ -30,8 +30,12 @@ run = [
 [tasks."build:sqlite"]
 run = "python scripts/sqlite.py"
 
+[tasks."test:public"]
+description = "Run SQLite, linkage, embedding, consumer and search checks with public dependencies"
+depends = ["test:sqlite", "test:embedded", "test:consumer", "test:search"]
+
 [tasks.test]
-depends = ["test:sqlite", "test:embedded", "test:consumer", "test:search", "test:lean", "test:quint"]
+depends = ["test:public", "test:lean", "test:quint"]
 
 [tasks."test:sqlite"]
 depends = ["build:sqlite"]

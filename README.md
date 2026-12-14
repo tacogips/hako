@@ -31,9 +31,24 @@ and compiles a static library under `.raven`. See `.raven/sqlite-build.json`
 for source revision, flags, compiler and SHA-256 hashes. See also
 [embedded dependencies](THIRD_PARTY.md) and [API contract](search/design.md).
 
-From a Hako checkout, run `mise run test:sqlite` for the engine and link
-checks or `mise run test:embedded` for the example. For verification with
-Raven, also initialize `vendor/raven` and run `mise run test`.
+A recursive clone fetches SQLite and skips the private Raven verification
+submodule. Run the native tests, embedding examples and linkage checks
+with public dependencies only.
+
+```sh
+git clone --recurse-submodules https://github.com/tacogips/hako.git
+cd hako
+mise run test:public
+```
+
+Contributors with Raven access can also run the Lean proofs and Quint
+replays. Explicitly select the checkout strategy to fetch the pinned
+verification tools.
+
+```sh
+git submodule update --init --checkout vendor/raven
+mise run test
+```
 
 ## Search behavior
 
