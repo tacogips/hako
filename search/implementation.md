@@ -79,3 +79,50 @@ or the link between the model and the Odin source.
 and equal filtered word membership via rows and via postings for every scope, kind, word
 and page probe. Replay compares real `get` and `query` results with the trace for all keys
 and probes after every step. Bounded sampled traces are evidence, not proof.
+
+## Round 2 repairs
+
+Each item answers a finding of `search/review.md`. The regression tests are in
+`search/repair_test.odin` and were written so that the earlier code fails them.
+
+| Finding | Repair | Test |
+|---|---|---|
+| 1. Allocation failure | Every `make`, `append`, string copy and builder in `text.odin`, `highlight.odin` and `search.odin` is checked and reported as `Allocation`. `fold_runes` and `rune_offsets` count scalars with the same loop that fills them and never hand back a short slice. Hidden growth in built-in maps is gone: `table.odin` is an insertion-ordered table whose growth and insert report failure and stay consistent. `rebuild` finds duplicate ids by sorting a checked copy instead of a map. `fts_phrase` and `fts_and` compute the exact size first and make one allocation. `open_memory` now closes its connection if the handle cannot be allocated. | `test_query_survives_failure_of_every_result_allocation`, `..._scratch_allocation`, `test_get_...`, `test_rebuild_...`, `test_open_memory_...`, `test_open_file_...`, `test_text_builders_report_allocation_failure` |
+| 2. Query rollback | `query` rolls back only while SQLite reports an open transaction. If SQLite already ended it, the handle stays usable and the result (computed without its snapshot) is refused with `Storage`. | `test_query_keeps_handle_when_transaction_already_ended` |
+| 3. Repeated term | `wants_term_needles` adds the distinct terms whenever relaxed and the whole text is not itself the single term. | `test_relaxed_repeated_term_falls_back_to_its_distinct_term`, oracle gate in `diff_test.odin` |
+| 4. Touching runs | `match_count` counts every occurrence. `window_spans` coalesces touching matched runs, so runs alternate. | `test_touching_occurrences_keep_their_count_and_one_run` |
+| 5. Surface | All SQLite declarations and constants, SQL strings, tuning constants and `readlink` are `@(private)`. The exported names are exactly those of `design.md`, plus the type `Index` whose fields Odin cannot hide. | Check with `odin doc search` (see below) |
+| 6. Files and errors | Symlink tests (valid target and dangling). `check_existing` sets the busy timeout. `expect_definition` selects `type = 'table'`. Binding returns `Error`: `Allocation` for no memory, `Invalid` for a value over SQLite's length limit, `Storage` otherwise. | `test_symlinks_are_refused_and_never_followed`, `test_open_waits_for_a_briefly_locked_index`, `test_definition_check_only_trusts_tables`, `test_bind_errors_are_classified`, `test_oversized_value_is_invalid_and_rolls_back` |
+| 7. Proof and trace | `Query.lean` models the needle choice (`needles`, `needles_cover`, `needles_repeat`, `needles_strict`). `index.qnt` has three kinds, ids shared across kinds and a rejected document page. Replay checks scope, kind, page filter, stage, stored fields and a counted highlight for every hit, and probes strict, repeated relaxed, short and trigram routes. The relaxed reciprocal rank order has its own unit test. | `test_relaxed_fusion_orders_equal_coverage_by_reciprocal_rank`, replay |
+
+### How the allocation sweeps work
+
+The scratch arena serves every planning request from one 64 KB block, so failing the
+allocator behind it reaches only the first request. `Index.wrap_scratch` (a test hook,
+nil in use) wraps the scratch allocator itself. A sweep counts the requests of one clean
+call, then fails request 0, 1, 2 ... one at a time and requires:
+
+- success only with exactly the clean result, otherwise `Allocation` and a nil result;
+- the live allocation count back at the idle index baseline and no bad free;
+- a fresh query that matches the clean result and a handle that is not retired;
+- the sweep to end at exactly the clean request count, so no request was skipped.
+
+The result and index allocator and the scratch allocator are swept separately, for ten
+queries that cover strict, relaxed, trigram, one scalar, emoji, repeated term, ASCII
+fallback, page filter and limit 1.
+
+### Hooks used by tests
+
+`Index.fault_after` (write failure), `Index.after_begin` (runs inside `query` after its
+transaction begins) and `Index.wrap_scratch` / `wrap_user`. They are nil in use. Odin cannot
+hide struct fields, so treat `Index` as opaque.
+
+### Not verified in this pass
+
+This pass was edited without a compiler or test runner available (shell commands for Odin
+and mise needed approval). Nothing below has been compiled or run:
+`odin test search -vet -out:.raven/search-tests`, `mise run build:raven build:sqlite`,
+`.raven/raven lean prove search/Query.lean`, `.raven/raven quint check search/index.qnt`,
+the replay build and `RAVEN_RUNNER=search/replay .raven/raven quint test search/index.qnt safe 100 60 12345`.
+Run `odin doc search` or `odin doc search -all-packages` to confirm that no `sqlite3_*`,
+`SQLITE_*`, `SQL_*` or `readlink` name is exported.

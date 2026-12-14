@@ -5,15 +5,20 @@ package search
 import "core:c"
 import "core:mem"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 
+@(private)
 APPLICATION_ID :: 1212238671 // "HAKO"
+@(private)
 SCHEMA_VERSION :: 1
 
 // Wait for a competing writer this long before reporting Storage.
+@(private)
 BUSY_TIMEOUT_MS :: 200
 
+@(private)
 SQL_RECORDS ::
 	"CREATE TABLE records(" +
 	"rowid INTEGER PRIMARY KEY, " +
@@ -21,9 +26,11 @@ SQL_RECORDS ::
 	"page INTEGER NOT NULL CHECK(page >= 0 AND page <= 4294967295), " +
 	"title TEXT NOT NULL, body TEXT NOT NULL, tags TEXT NOT NULL, " +
 	"context_text TEXT NOT NULL, metadata TEXT NOT NULL, UNIQUE(scope, kind, id))"
+@(private)
 SQL_WORDS ::
 	"CREATE VIRTUAL TABLE words USING fts5(title, body, tags, context_text, " +
 	"tokenize = 'unicode61 remove_diacritics 0')"
+@(private)
 SQL_GRAMS ::
 	"CREATE VIRTUAL TABLE grams USING fts5(title, body, tags, context_text, " +
 	"tokenize = 'trigram')"
@@ -37,6 +44,12 @@ Index :: struct {
 	// Test hook: fail the write statement after this many succeed. Negative disables it.
 	fault_after: int,
 	writes:      int,
+	// Test hook: runs inside query right after its read transaction begins. Nil in use.
+	after_begin: proc(db: rawptr),
+	// Test hook: wraps the per-query scratch allocator so every scratch request can be
+	// failed on demand. Nil in use.
+	wrap_scratch: proc(inner: mem.Allocator, user: rawptr) -> mem.Allocator,
+	wrap_user:    rawptr,
 }
 
 open_memory :: proc() -> (^Index, Error) {
@@ -56,7 +69,13 @@ open_memory :: proc() -> (^Index, Error) {
 		sqlite3_close_v2(db)
 		return nil, err
 	}
-	return wrap_handle(db)
+	handle, herr := wrap_handle(db)
+	if herr != .None {
+		// The connection has no owner yet, so it must not outlive a failed allocation.
+		sqlite3_close_v2(db)
+		return nil, herr
+	}
+	return handle, .None
 }
 
 // Opens or creates a Hako index at an explicit local path. A new file is created
@@ -253,7 +272,13 @@ check_existing :: proc(cpath: cstring) -> Error {
 		}
 		return rc_error(rc)
 	}
-	err := verify_schema(db)
+	// A writer that briefly holds a lock must not make a valid index look unreadable.
+	err := Error.None
+	if sqlite3_busy_timeout(db, BUSY_TIMEOUT_MS) != SQLITE_OK {
+		err = .Storage
+	} else {
+		err = verify_schema(db)
+	}
 	if sqlite3_close_v2(db) != SQLITE_OK && err == .None {
 		err = .Storage
 	}
@@ -310,14 +335,13 @@ pragma_int :: proc(db: rawptr, sql: cstring) -> (v: i64, err: Error) {
 
 @(private)
 expect_definition :: proc(db: rawptr, name: string, expected: string) -> Error {
-	st, perr := stmt_prepare(db, "SELECT sql FROM sqlite_master WHERE name = ?1")
+	// Only a table counts. A trigger or index that shares the name must not stand in for it.
+	st, perr := stmt_prepare(db, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1")
 	if perr != .None {
 		return perr
 	}
-	err := Error.None
-	if !bind_text(st, 1, name) {
-		err = .Storage
-	} else {
+	err := bind_text(st, 1, name)
+	if err == .None {
 		rc := sqlite3_step(st.h)
 		switch rc {
 		case SQLITE_ROW:
@@ -351,6 +375,7 @@ foreign import libc "system:c"
 
 @(default_calling_convention = "c")
 foreign libc {
+	@(private)
 	readlink :: proc(path: cstring, buf: [^]u8, size: c.size_t) -> c.ssize_t ---
 }
 
@@ -501,21 +526,45 @@ rebuild :: proc(index: ^Index, scope: string, kind: Kind, rows: []Record) -> Err
 	if !valid_ident(scope) || !valid_kind(kind) {
 		return .Invalid
 	}
-	seen := make(map[string]struct{})
-	defer delete(seen)
 	for row in rows {
 		if row.key.scope != scope || row.key.kind != kind || !valid_record(row) {
 			return .Invalid
 		}
-		if row.key.id in seen {
-			return .Invalid
-		}
-		seen[row.key.id] = {}
+	}
+	if dup, derr := has_duplicate_ids(rows); derr != .None {
+		return derr
+	} else if dup {
+		return .Invalid
 	}
 	if err := begin_write(index); err != .None {
 		return err
 	}
 	return end_txn(index, replace_partition(index, scope, kind, rows))
+}
+
+// Reports whether two rows share an id. The rows of one rebuild already share scope and
+// kind, so ids alone identify them. The sorted copy is a checked caller-allocator slice
+// (no hidden map growth), and a failure to get it is Allocation, never a missed duplicate.
+@(private)
+has_duplicate_ids :: proc(rows: []Record) -> (dup: bool, err: Error) {
+	if len(rows) < 2 {
+		return false, .None
+	}
+	ids, merr := make([]string, len(rows))
+	if merr != nil {
+		return false, .Allocation
+	}
+	defer delete(ids)
+	for row, i in rows {
+		ids[i] = row.key.id
+	}
+	slice.sort(ids)
+	for i in 1 ..< len(ids) {
+		if ids[i] == ids[i - 1] {
+			return true, .None
+		}
+	}
+	return false, .None
 }
 
 @(private)
@@ -537,15 +586,27 @@ replace_partition :: proc(ix: ^Index, scope: string, kind: Kind, rows: []Record)
 	return err
 }
 
+// Binds (scope, kind, id) as parameters 1 to 3.
+@(private)
+bind_key :: proc(st: Stmt, key: Key) -> Error {
+	err := bind_text(st, 1, key.scope)
+	if err == .None {
+		err = bind_i64(st, 2, i64(key.kind))
+	}
+	if err == .None {
+		err = bind_text(st, 3, key.id)
+	}
+	return err
+}
+
 @(private)
 lookup_rowid :: proc(ix: ^Index, key: Key) -> (rowid: i64, found: bool, err: Error) {
 	st, perr := stmt_prepare(ix.db, "SELECT rowid FROM records WHERE scope = ?1 AND kind = ?2 AND id = ?3")
 	if perr != .None {
 		return 0, false, perr
 	}
-	if !bind_text(st, 1, key.scope) || !bind_i64(st, 2, i64(key.kind)) || !bind_text(st, 3, key.id) {
-		err = .Storage
-	} else {
+	err = bind_key(st, key)
+	if err == .None {
 		rc := sqlite3_step(st.h)
 		switch rc {
 		case SQLITE_ROW:
@@ -691,9 +752,8 @@ load_record :: proc(ix: ^Index, key: Key, allocator: mem.Allocator) -> (rec: Rec
 	if perr != .None {
 		return Record{}, false, perr
 	}
-	if !bind_text(st, 1, key.scope) || !bind_i64(st, 2, i64(key.kind)) || !bind_text(st, 3, key.id) {
-		err = .Storage
-	} else {
+	err = bind_key(st, key)
+	if err == .None {
 		rc := sqlite3_step(st.h)
 		switch rc {
 		case SQLITE_ROW:

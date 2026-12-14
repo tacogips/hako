@@ -3,6 +3,8 @@ package search
 // Thin, checked wrappers over the pinned SQLite archive built by `mise run build:sqlite`.
 // Every statement uses bound parameters. Text is passed with an explicit byte length and
 // SQLITE_TRANSIENT, and column bytes are copied before the statement moves on.
+//
+// Nothing in this file is exported: the C ABI declarations and result codes are internal.
 
 import "core:c"
 import "core:mem"
@@ -10,47 +12,87 @@ import "core:strings"
 
 foreign import sqlite "../.raven/libhako_sqlite.a"
 
+@(private)
 SQLITE_OK :: 0
+@(private)
 SQLITE_ERROR :: 1
+@(private)
 SQLITE_NOMEM :: 7
+@(private)
 SQLITE_CORRUPT :: 11
+@(private)
+SQLITE_TOOBIG :: 18
+@(private)
+SQLITE_RANGE :: 25
+@(private)
 SQLITE_NOTADB :: 26
+@(private)
 SQLITE_ROW :: 100
+@(private)
 SQLITE_DONE :: 101
+@(private)
 SQLITE_NULL :: 5
 
+@(private)
 SQLITE_OPEN_READONLY :: 0x00000001
+@(private)
 SQLITE_OPEN_READWRITE :: 0x00000002
+@(private)
 SQLITE_OPEN_CREATE :: 0x00000004
+@(private)
 SQLITE_OPEN_FULLMUTEX :: 0x00010000
 
+// sqlite3_limit selector for the longest string or blob.
+@(private)
+SQLITE_LIMIT_LENGTH :: 0
+
 // Largest text value accepted anywhere. SQLite's default limit is 1e9 bytes.
+@(private)
 MAX_TEXT_BYTES :: 1_000_000_000
 
 @(default_calling_convention = "c")
 foreign sqlite {
+	@(private)
 	sqlite3_open_v2 :: proc(filename: cstring, db: ^rawptr, flags: c.int, vfs: cstring) -> c.int ---
+	@(private)
 	sqlite3_close_v2 :: proc(db: rawptr) -> c.int ---
+	@(private)
 	sqlite3_exec :: proc(db: rawptr, sql: cstring, callback: rawptr, arg: rawptr, errmsg: ^cstring) -> c.int ---
+	@(private)
 	sqlite3_prepare_v2 :: proc(db: rawptr, sql: cstring, nbyte: c.int, stmt: ^rawptr, tail: ^cstring) -> c.int ---
+	@(private)
 	sqlite3_step :: proc(stmt: rawptr) -> c.int ---
+	@(private)
 	sqlite3_finalize :: proc(stmt: rawptr) -> c.int ---
+	@(private)
 	sqlite3_bind_text :: proc(stmt: rawptr, index: c.int, text: [^]u8, nbyte: c.int, destructor: uintptr) -> c.int ---
+	@(private)
 	sqlite3_bind_int64 :: proc(stmt: rawptr, index: c.int, value: i64) -> c.int ---
+	@(private)
 	sqlite3_column_int64 :: proc(stmt: rawptr, index: c.int) -> i64 ---
+	@(private)
 	sqlite3_column_double :: proc(stmt: rawptr, index: c.int) -> f64 ---
+	@(private)
 	sqlite3_column_text :: proc(stmt: rawptr, index: c.int) -> [^]u8 ---
+	@(private)
 	sqlite3_column_bytes :: proc(stmt: rawptr, index: c.int) -> c.int ---
+	@(private)
 	sqlite3_column_type :: proc(stmt: rawptr, index: c.int) -> c.int ---
+	@(private)
 	sqlite3_busy_timeout :: proc(db: rawptr, ms: c.int) -> c.int ---
+	@(private)
 	sqlite3_get_autocommit :: proc(db: rawptr) -> c.int ---
+	@(private)
 	sqlite3_last_insert_rowid :: proc(db: rawptr) -> i64 ---
+	@(private)
+	sqlite3_limit :: proc(db: rawptr, id: c.int, new_value: c.int) -> c.int ---
 }
 
 // Backing storage so that empty text is bound as an empty string and never as NULL.
 @(private)
 EMPTY_BYTES: [1]u8
 
+// General result mapping for prepare, step, finalize and exec.
 @(private)
 rc_error :: proc(rc: c.int) -> Error {
 	switch rc {
@@ -58,6 +100,22 @@ rc_error :: proc(rc: c.int) -> Error {
 		return .Allocation
 	case SQLITE_NOTADB, SQLITE_CORRUPT:
 		return .Incompatible
+	}
+	return .Storage
+}
+
+// Result mapping for binding. Running out of memory is an allocation failure, a value over
+// the connection's length limit is the caller's invalid input, and anything else (such as
+// a parameter index out of range) is an internal storage fault.
+@(private)
+bind_rc :: proc(rc: c.int) -> Error {
+	switch rc {
+	case SQLITE_OK:
+		return .None
+	case SQLITE_NOMEM:
+		return .Allocation
+	case SQLITE_TOOBIG:
+		return .Invalid
 	}
 	return .Storage
 }
@@ -104,21 +162,21 @@ stmt_close :: proc(st: ^Stmt) -> Error {
 }
 
 @(private)
-bind_text :: proc(st: Stmt, index: int, s: string) -> bool {
+bind_text :: proc(st: Stmt, index: int, s: string) -> Error {
 	if len(s) > MAX_TEXT_BYTES {
-		return false
+		return .Invalid
 	}
 	data: [^]u8 = raw_data(s)
 	if len(s) == 0 {
 		data = raw_data(EMPTY_BYTES[:])
 	}
 	transient := ~uintptr(0)
-	return sqlite3_bind_text(st.h, c.int(index), data, c.int(len(s)), transient) == SQLITE_OK
+	return bind_rc(sqlite3_bind_text(st.h, c.int(index), data, c.int(len(s)), transient))
 }
 
 @(private)
-bind_i64 :: proc(st: Stmt, index: int, v: i64) -> bool {
-	return sqlite3_bind_int64(st.h, c.int(index), v) == SQLITE_OK
+bind_i64 :: proc(st: Stmt, index: int, v: i64) -> Error {
+	return bind_rc(sqlite3_bind_int64(st.h, c.int(index), v))
 }
 
 @(private)
@@ -130,17 +188,17 @@ Arg :: union {
 @(private)
 bind_all :: proc(st: Stmt, args: []Arg) -> Error {
 	for a, i in args {
+		err := Error.None
 		switch v in a {
 		case i64:
-			if !bind_i64(st, i + 1, v) {
-				return .Storage
-			}
+			err = bind_i64(st, i + 1, v)
 		case string:
-			if !bind_text(st, i + 1, v) {
-				return .Storage
-			}
+			err = bind_text(st, i + 1, v)
 		case:
-			return .Invalid
+			err = .Invalid
+		}
+		if err != .None {
+			return err
 		}
 	}
 	return .None

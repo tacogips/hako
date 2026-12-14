@@ -2,10 +2,16 @@ package search
 
 // Counted highlight spans. Offsets are absolute half-open byte offsets into the chosen
 // original field, always on UTF-8 scalar boundaries.
+//
+// match_count counts occurrences over the whole field. Spans are runs: two occurrences that
+// touch (for example "ab" in "abab") are two matches but one matched run, so matched and
+// plain runs always alternate.
+//
+// Every scratch allocation is checked. Any failure is reported as Allocation and the caller
+// discards the partial output.
 
 import "core:mem"
 import "core:slice"
-import "core:unicode/utf8"
 
 @(private)
 Range :: [2]int // rune indices, half-open
@@ -32,19 +38,22 @@ field_text :: proc(rec: Record, f: Field) -> string {
 
 // Non-overlapping, leftmost occurrences of needle in hay as rune ranges.
 @(private)
-find_all :: proc(hay, needle: []rune, out: ^[dynamic]Range) {
+find_all :: proc(hay, needle: []rune, out: ^[dynamic]Range) -> Error {
 	if len(needle) == 0 {
-		return
+		return .None
 	}
 	i := 0
 	for i + len(needle) <= len(hay) {
 		at := index_runes(hay[i:], needle)
 		if at < 0 {
-			return
+			return .None
 		}
-		append(out, Range{i + at, i + at + len(needle)})
+		if _, aerr := append(out, Range{i + at, i + at + len(needle)}); aerr != nil {
+			return .Allocation
+		}
 		i += at + len(needle)
 	}
+	return .None
 }
 
 @(private)
@@ -57,20 +66,20 @@ range_less :: proc(a, b: Range) -> bool {
 
 // Sorts and merges touching or overlapping ranges.
 @(private)
-merge_ranges :: proc(ranges: [dynamic]Range) -> [dynamic]Range {
+merge_ranges :: proc(ranges: [dynamic]Range) -> (merged: [dynamic]Range, err: Error) {
 	slice.sort_by(ranges[:], range_less)
-	merged := make([dynamic]Range)
+	out := make([dynamic]Range)
 	for r in ranges {
-		n := len(merged)
-		if n > 0 && r[0] <= merged[n - 1][1] {
-			if r[1] > merged[n - 1][1] {
-				merged[n - 1][1] = r[1]
+		n := len(out)
+		if n > 0 && r[0] <= out[n - 1][1] {
+			if r[1] > out[n - 1][1] {
+				out[n - 1][1] = r[1]
 			}
-		} else {
-			append(&merged, r)
+		} else if _, aerr := append(&out, r); aerr != nil {
+			return nil, .Allocation
 		}
 	}
-	return merged
+	return out, .None
 }
 
 // Computes the chosen field, the match count over the entire field, and the clipped
@@ -94,20 +103,34 @@ build_highlight :: proc(
 		if len(text) == 0 {
 			continue
 		}
-		hay := fold_runes(text)
+		hay, herr := fold_runes(text)
+		if herr != .None {
+			return f, 0, nil, herr
+		}
 		ranges := make([dynamic]Range)
-		find_all(hay, p.whole, &ranges)
+		if ferr := find_all(hay, p.whole, &ranges); ferr != .None {
+			return f, 0, nil, ferr
+		}
 		if len(ranges) == 0 {
 			loose := make([dynamic]Range)
 			for t in p.terms {
-				find_all(hay, t.folded, &loose)
+				if ferr := find_all(hay, t.folded, &loose); ferr != .None {
+					return f, 0, nil, ferr
+				}
 			}
-			ranges = merge_ranges(loose)
+			merged, merr := merge_ranges(loose)
+			if merr != .None {
+				return f, 0, nil, merr
+			}
+			ranges = merged
 		}
 		if len(ranges) == 0 {
 			continue
 		}
-		offs := rune_offsets(text)
+		offs, oerr := rune_offsets(text)
+		if oerr != .None {
+			return f, 0, nil, oerr
+		}
 		window, werr := window_spans(ranges[:], offs, len(hay), width, out)
 		if werr != .None {
 			return f, 0, nil, werr
@@ -127,7 +150,10 @@ build_highlight :: proc(
 	if len(text) == 0 {
 		return chosen, 0, nil, .None
 	}
-	offs := rune_offsets(text)
+	offs, oerr := rune_offsets(text)
+	if oerr != .None {
+		return chosen, 0, nil, oerr
+	}
 	n := len(offs) - 1
 	end := min(n, 2 * width)
 	lead, merr := make([]Span, 1, out)
@@ -140,19 +166,23 @@ build_highlight :: proc(
 
 // Byte offset of each scalar plus a final entry for len(text).
 @(private)
-rune_offsets :: proc(text: string) -> []int {
-	offs := make([]int, utf8.rune_count_in_string(text) + 1)
+rune_offsets :: proc(text: string) -> (offs: []int, err: Error) {
+	buf, merr := make([]int, count_scalars(text) + 1)
+	if merr != nil {
+		return nil, .Allocation
+	}
 	k := 0
 	for _, i in text {
-		offs[k] = i
+		buf[k] = i
 		k += 1
 	}
-	offs[k] = len(text)
-	return offs
+	buf[k] = len(text)
+	return buf, .None
 }
 
 // Window of `width` scalars on each side of the first match, saturating at the field
-// bounds. Matches clipped to the window alternate with plain runs; both are nonempty.
+// bounds. Matched runs that touch are coalesced, so matched and plain runs alternate and
+// every run is nonempty.
 @(private)
 window_spans :: proc(
 	ranges: []Range,
@@ -179,25 +209,31 @@ window_spans :: proc(
 		s := max(r[0], lo)
 		e := min(r[1], hi)
 		if s > cursor {
-			append(&list, Span{offs[cursor], offs[s], false})
+			if _, aerr := append(&list, Span{offs[cursor], offs[s], false}); aerr != nil {
+				return nil, .Allocation
+			}
 		}
-		append(&list, Span{offs[s], offs[e], true})
+		last := len(list) - 1
+		if last >= 0 && list[last].is_match && list[last].end == offs[s] {
+			list[last].end = offs[e]
+		} else if _, aerr := append(&list, Span{offs[s], offs[e], true}); aerr != nil {
+			return nil, .Allocation
+		}
 		cursor = e
 	}
 	if cursor < hi {
-		append(&list, Span{offs[cursor], offs[hi], false})
+		if _, aerr := append(&list, Span{offs[cursor], offs[hi], false}); aerr != nil {
+			return nil, .Allocation
+		}
 	}
 	if len(list) == 0 {
-		delete(list)
 		return nil, .None
 	}
 	// Shrink to an exact slice so free_hits can release it with delete.
 	exact, merr := make([]Span, len(list), out)
 	if merr != nil {
-		delete(list)
 		return nil, .Allocation
 	}
 	copy(exact, list[:])
-	delete(list)
 	return exact, .None
 }

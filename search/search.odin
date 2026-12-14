@@ -1,26 +1,36 @@
 package search
 
 // Query planner: strict, relaxed and substring stages merged under one read snapshot.
+//
+// Planning memory comes from a per-call arena, so every scratch allocation is checked and a
+// failure anywhere is reported as Allocation with no result. Caller-owned output comes from
+// the calling context allocator and is freed whole on any failure.
 
 import "core:mem"
 import "core:slice"
 import "core:sync"
 
+@(private)
 RELAXED_PER_TERM :: 50
+@(private)
 SHORT_NEEDLE_RUNES :: 3 // needles shorter than this skip the trigram index
+@(private)
 RRF_K :: 60.0
 
+@(private)
 SQL_WORD_RANK ::
 	"SELECT r.id, r.page, bm25(words, 3.0, 1.0, 2.0, 1.0) AS s " +
 	"FROM words CROSS JOIN records r ON r.rowid = words.rowid " +
 	"WHERE words MATCH ?1 AND r.scope = ?2 AND r.kind = ?3 AND (?4 = 0 OR r.page = ?5) " +
 	"ORDER BY s ASC, CASE WHEN r.kind = 1 THEN r.page ELSE 0 END ASC, r.id ASC LIMIT ?6"
 
+@(private)
 SQL_GRAM_ROWS ::
 	"SELECT r.id, r.page, r.title, r.body, r.tags, r.context_text " +
 	"FROM grams CROSS JOIN records r ON r.rowid = grams.rowid " +
 	"WHERE grams MATCH ?1 AND r.scope = ?2 AND r.kind = ?3 AND (?4 = 0 OR r.page = ?5)"
 
+@(private)
 SQL_SCAN_ROWS ::
 	"SELECT r.id, r.page, r.title, r.body, r.tags, r.context_text " +
 	"FROM records r WHERE r.scope = ?1 AND r.kind = ?2 AND (?3 = 0 OR r.page = ?4)"
@@ -56,27 +66,41 @@ query :: proc(index: ^Index, q: Query) -> (hits: []Hit, err: Error) {
 	mem.dynamic_arena_init(&arena, index.allocator, index.allocator)
 	defer mem.dynamic_arena_destroy(&arena)
 	scratch := mem.dynamic_arena_allocator(&arena)
+	if index.wrap_scratch != nil {
+		scratch = index.wrap_scratch(scratch, index.wrap_user)
+	}
 
 	// One read snapshot spans every stage and the hydration of winners.
 	if berr := exec_sql(index.db, "BEGIN"); berr != .None {
 		return nil, berr
 	}
+	if index.after_begin != nil {
+		index.after_begin(index.db)
+	}
 	parsed: Parsed
 	cands: []Cand
 	{
 		context.allocator = scratch
-		parsed = parse_query(q.text)
-		cands, err = collect(index, q, parsed)
+		parsed, err = parse_query(q.text)
+		if err == .None {
+			cands, err = collect(index, q, parsed)
+		}
 	}
 	if err == .None {
 		hits, err = hydrate(index, q, parsed, cands, scratch, out)
 	}
-	// A read transaction has nothing to commit, so rolling back always ends it.
-	if exec_sql(index.db, "ROLLBACK") != .None {
-		index.retired = true
-		if err == .None {
-			err = .Storage
+	// A read transaction has nothing to commit, so rolling back ends it. SQLite may already
+	// have rolled it back itself after an error. Then there is nothing to undo and the
+	// handle stays usable, but a result computed without its snapshot is not returned.
+	if sqlite3_get_autocommit(index.db) == 0 {
+		if exec_sql(index.db, "ROLLBACK") != .None {
+			index.retired = true
+			if err == .None {
+				err = .Storage
+			}
 		}
+	} else if err == .None {
+		err = .Storage
 	}
 	if err != .None {
 		free_hits_in(hits, out)
@@ -90,37 +114,39 @@ query :: proc(index: ^Index, q: Query) -> (hits: []Hit, err: Error) {
 @(private)
 collect :: proc(ix: ^Index, q: Query, p: Parsed) -> (merged: []Cand, err: Error) {
 	list := make([dynamic]Cand)
-	seen := make(map[string]struct{})
+	seen: Slot_Table
 
 	// Strict AND. A term without tokens would be dropped from the AND, so such
 	// queries rely on the literal substring path instead.
 	if p.all_usable && len(p.terms) > 0 {
 		strict := make([dynamic]Cand)
-		expr := fts_and(p.terms)
-		err = ranked_rows(ix, expr, q, i64(q.limit), &strict)
-		if err != .None {
-			return nil, err
+		expr, eerr := fts_and(p.terms)
+		if eerr != .None {
+			return nil, eerr
+		}
+		if rerr := ranked_rows(ix, expr, q, i64(q.limit), &strict); rerr != .None {
+			return nil, rerr
 		}
 		for c in strict {
 			item := c
 			item.stage = .Strict
 			item.coverage = 1
 			item.score = -c.score
-			admit(&list, &seen, item, q.limit)
+			if aerr := admit(&list, &seen, item, q.limit); aerr != .None {
+				return nil, aerr
+			}
 		}
 	}
 
 	if q.relaxed && len(p.terms) >= 2 && len(list) < q.limit {
-		err = relaxed_stage(ix, q, p, &list, &seen)
-		if err != .None {
-			return nil, err
+		if rerr := relaxed_stage(ix, q, p, &list, &seen); rerr != .None {
+			return nil, rerr
 		}
 	}
 
 	if len(list) < q.limit && (p.non_ascii || len(list) == 0) {
-		err = substring_stage(ix, q, p, &list, &seen)
-		if err != .None {
-			return nil, err
+		if serr := substring_stage(ix, q, p, &list, &seen); serr != .None {
+			return nil, serr
 		}
 	}
 	return list[:], .None
@@ -128,28 +154,39 @@ collect :: proc(ix: ^Index, q: Query, p: Parsed) -> (merged: []Cand, err: Error)
 
 // First occurrence of a full key wins. Duplicates consume no slot.
 @(private)
-admit :: proc(list: ^[dynamic]Cand, seen: ^map[string]struct{}, c: Cand, limit: int) {
+admit :: proc(list: ^[dynamic]Cand, seen: ^Slot_Table, c: Cand, limit: int) -> Error {
 	if len(list) >= limit {
-		return
+		return .None
 	}
-	if c.id in seen^ {
-		return
+	if table_find(seen, c.id) >= 0 {
+		return .None
 	}
-	seen^[c.id] = {}
-	append(list, c)
+	if _, terr := table_add(seen, Slot{key = c.id}); terr != .None {
+		return terr
+	}
+	if _, aerr := append(list, c); aerr != nil {
+		return .Allocation
+	}
+	return .None
 }
 
 @(private)
-bind_scope :: proc(st: Stmt, base: int, q: Query) -> bool {
+bind_scope :: proc(st: Stmt, base: int, q: Query) -> Error {
 	filter := i64(0)
 	if q.filter_page {
 		filter = 1
 	}
-	ok := bind_text(st, base, q.scope)
-	ok = ok && bind_i64(st, base + 1, i64(q.kind))
-	ok = ok && bind_i64(st, base + 2, filter)
-	ok = ok && bind_i64(st, base + 3, i64(q.page))
-	return ok
+	err := bind_text(st, base, q.scope)
+	if err == .None {
+		err = bind_i64(st, base + 1, i64(q.kind))
+	}
+	if err == .None {
+		err = bind_i64(st, base + 2, filter)
+	}
+	if err == .None {
+		err = bind_i64(st, base + 3, i64(q.page))
+	}
+	return err
 }
 
 @(private)
@@ -165,8 +202,12 @@ ranked_rows :: proc(ix: ^Index, match: string, q: Query, limit: i64, out: ^[dyna
 	if err != .None {
 		return err
 	}
-	if !bind_text(st, 1, match) || !bind_scope(st, 2, q) || !bind_i64(st, 6, limit) {
-		err = .Storage
+	err = bind_text(st, 1, match)
+	if err == .None {
+		err = bind_scope(st, 2, q)
+	}
+	if err == .None {
+		err = bind_i64(st, 6, limit)
 	}
 	for err == .None {
 		rc := sqlite3_step(st.h)
@@ -183,7 +224,15 @@ ranked_rows :: proc(ix: ^Index, match: string, q: Query, limit: i64, out: ^[dyna
 			break
 		}
 		page := u32(col_i64(st, 1))
-		append(out, Cand{id = id, page = page, order_page = order_page_of(q, page), score = col_f64(st, 2)})
+		cand := Cand {
+			id         = id,
+			page       = page,
+			order_page = order_page_of(q, page),
+			score      = col_f64(st, 2),
+		}
+		if _, aerr := append(out, cand); aerr != nil {
+			err = .Allocation
+		}
 	}
 	ferr := stmt_close(&st)
 	if err == .None {
@@ -192,67 +241,64 @@ ranked_rows :: proc(ix: ^Index, match: string, q: Query, limit: i64, out: ^[dyna
 	return err
 }
 
-@(private)
-Fuse :: struct {
-	page:  u32,
-	count: int,
-	rr:    f64,
-}
-
 // Per-term word lists fused by distinct list count, then reciprocal rank.
 @(private)
-relaxed_stage :: proc(
-	ix: ^Index,
-	q: Query,
-	p: Parsed,
-	list: ^[dynamic]Cand,
-	seen: ^map[string]struct{},
-) -> Error {
-	fused := make(map[string]Fuse)
+relaxed_stage :: proc(ix: ^Index, q: Query, p: Parsed, list: ^[dynamic]Cand, seen: ^Slot_Table) -> Error {
+	fused: Slot_Table
 	for t in p.terms {
 		if !t.usable {
 			continue
 		}
 		raw := make([dynamic]Cand)
-		phrase := fts_phrase(t.text)
+		phrase, perr := fts_phrase(t.text)
+		if perr != .None {
+			return perr
+		}
 		// Winners already admitted are skipped, so ask for that many extra rows.
 		if err := ranked_rows(ix, phrase, q, i64(RELAXED_PER_TERM + len(list)), &raw); err != .None {
 			return err
 		}
 		rank := 0
 		for c in raw {
-			if c.id in seen^ {
+			if table_find(seen, c.id) >= 0 {
 				continue
 			}
 			if rank >= RELAXED_PER_TERM {
 				break
 			}
 			rank += 1
-			f := fused[c.id]
-			f.page = c.page
-			f.count += 1
-			f.rr += 1.0 / (RRF_K + f64(rank))
-			fused[c.id] = f
+			at := table_find(&fused, c.id)
+			if at < 0 {
+				added, terr := table_add(&fused, Slot{key = c.id, page = c.page})
+				if terr != .None {
+					return terr
+				}
+				at = added
+			}
+			fused.entries[at].count += 1
+			fused.entries[at].rr += 1.0 / (RRF_K + f64(rank))
 		}
 	}
 	ranked := make([dynamic]Cand)
 	total := f64(len(p.terms))
-	for id, f in fused {
-		append(
-			&ranked,
-			Cand {
-				id = id,
-				page = f.page,
-				order_page = order_page_of(q, f.page),
-				stage = .Relaxed,
-				score = f.rr,
-				coverage = f64(f.count) / total,
-			},
-		)
+	for f in fused.entries {
+		cand := Cand {
+			id         = f.key,
+			page       = f.page,
+			order_page = order_page_of(q, f.page),
+			stage      = .Relaxed,
+			score      = f.rr,
+			coverage   = f64(f.count) / total,
+		}
+		if _, aerr := append(&ranked, cand); aerr != nil {
+			return .Allocation
+		}
 	}
 	slice.sort_by(ranked[:], relaxed_less)
 	for c in ranked {
-		admit(list, seen, c, q.limit)
+		if aerr := admit(list, seen, c, q.limit); aerr != .None {
+			return aerr
+		}
 	}
 	return .None
 }
@@ -278,34 +324,38 @@ Needle :: struct {
 }
 
 @(private)
-Acc :: struct {
-	key:     string, // owned copy used as the map key
-	page:    u32,
-	whole:   bool,
-	matched: int,
-}
-
-@(private)
 Folded4 :: struct {
 	bufs: [4][dynamic]rune,
 }
 
+// In relaxed mode the individual distinct terms are needles as well, unless the whole
+// trimmed query is itself the one distinct term. A repeated term such as "foo  FOO" has one
+// distinct term but a trimmed text that no field is likely to contain verbatim.
 @(private)
-substring_stage :: proc(
-	ix: ^Index,
-	q: Query,
-	p: Parsed,
-	list: ^[dynamic]Cand,
-	seen: ^map[string]struct{},
-) -> Error {
+wants_term_needles :: proc(q: Query, p: Parsed) -> bool {
+	if !q.relaxed {
+		return false
+	}
+	if len(p.terms) > 1 {
+		return true
+	}
+	return len(p.terms) == 1 && !slice.equal(p.whole, p.terms[0].folded)
+}
+
+@(private)
+substring_stage :: proc(ix: ^Index, q: Query, p: Parsed, list: ^[dynamic]Cand, seen: ^Slot_Table) -> Error {
 	needles := make([dynamic]Needle)
-	append(&needles, Needle{text = p.trimmed, folded = p.whole, whole = true})
-	if q.relaxed && len(p.terms) > 1 {
+	if _, aerr := append(&needles, Needle{text = p.trimmed, folded = p.whole, whole = true}); aerr != nil {
+		return .Allocation
+	}
+	if wants_term_needles(q, p) {
 		for t in p.terms {
-			append(&needles, Needle{text = t.text, folded = t.folded})
+			if _, aerr := append(&needles, Needle{text = t.text, folded = t.folded}); aerr != nil {
+				return .Allocation
+			}
 		}
 	}
-	acc := make(map[string]Acc)
+	acc: Slot_Table
 	bufs: Folded4
 	short := make([dynamic]Needle)
 	for n in needles {
@@ -315,8 +365,8 @@ substring_stage :: proc(
 			if err := scan_rows(ix, q, one[:], true, &acc, &bufs); err != .None {
 				return err
 			}
-		} else {
-			append(&short, n)
+		} else if _, aerr := append(&short, n); aerr != nil {
+			return .Allocation
 		}
 	}
 	if len(short) > 0 {
@@ -327,26 +377,28 @@ substring_stage :: proc(
 
 	ranked := make([dynamic]Cand)
 	total := f64(len(p.terms))
-	for id, a in acc {
+	for a in acc.entries {
 		coverage := 1.0
 		if !a.whole {
-			coverage = f64(a.matched) / total
+			coverage = f64(a.count) / total
 		}
-		append(
-			&ranked,
-			Cand {
-				id = id,
-				page = a.page,
-				order_page = order_page_of(q, a.page),
-				stage = .Substring,
-				score = coverage,
-				coverage = coverage,
-			},
-		)
+		cand := Cand {
+			id         = a.key,
+			page       = a.page,
+			order_page = order_page_of(q, a.page),
+			stage      = .Substring,
+			score      = coverage,
+			coverage   = coverage,
+		}
+		if _, aerr := append(&ranked, cand); aerr != nil {
+			return .Allocation
+		}
 	}
 	slice.sort_by(ranked[:], substring_less)
 	for c in ranked {
-		admit(list, seen, c, q.limit)
+		if aerr := admit(list, seen, c, q.limit); aerr != .None {
+			return aerr
+		}
 	}
 	return .None
 }
@@ -367,7 +419,7 @@ scan_rows :: proc(
 	q: Query,
 	needles: []Needle,
 	via_trigram: bool,
-	acc: ^map[string]Acc,
+	acc: ^Slot_Table,
 	bufs: ^Folded4,
 ) -> Error {
 	st: Stmt
@@ -380,7 +432,6 @@ scan_rows :: proc(
 	if err != .None {
 		return err
 	}
-	bound := false
 	if via_trigram {
 		// Keep MATCH bounded even for long pasted text. Every candidate
 		// still has to contain the complete original needle.
@@ -391,13 +442,17 @@ scan_rows :: proc(
 				break
 			}
 		}
-		phrase := fts_phrase(prefix)
-		bound = bind_text(st, 1, phrase) && bind_scope(st, 2, q)
+		phrase, perr := fts_phrase(prefix)
+		if perr != .None {
+			err = perr
+		} else {
+			err = bind_text(st, 1, phrase)
+			if err == .None {
+				err = bind_scope(st, 2, q)
+			}
+		}
 	} else {
-		bound = bind_scope(st, 1, q)
-	}
-	if !bound {
-		err = .Storage
+		err = bind_scope(st, 1, q)
 	}
 	for err == .None {
 		rc := sqlite3_step(st.h)
@@ -418,7 +473,7 @@ scan_rows :: proc(
 }
 
 @(private)
-note_row :: proc(st: Stmt, needles: []Needle, acc: ^map[string]Acc, bufs: ^Folded4) -> Error {
+note_row :: proc(st: Stmt, needles: []Needle, acc: ^Slot_Table, bufs: ^Folded4) -> Error {
 	id, ierr := col_view(st, 0)
 	if ierr != .None {
 		return ierr
@@ -428,10 +483,12 @@ note_row :: proc(st: Stmt, needles: []Needle, acc: ^map[string]Acc, bufs: ^Folde
 		if verr != .None {
 			return verr
 		}
-		fold_into(&bufs.bufs[i], view)
+		if ferr := fold_into(&bufs.bufs[i], view); ferr != .None {
+			return ferr
+		}
 	}
-	entry, known := acc^[id]
-	touched := false
+	whole_hit := false
+	matched := 0
 	for n in needles {
 		hit := false
 		for i in 0 ..< 4 {
@@ -443,27 +500,31 @@ note_row :: proc(st: Stmt, needles: []Needle, acc: ^map[string]Acc, bufs: ^Folde
 		if !hit {
 			continue
 		}
-		touched = true
 		if n.whole {
-			entry.whole = true
+			whole_hit = true
 		} else {
-			entry.matched += 1
+			matched += 1
 		}
 	}
-	if !touched {
+	if !whole_hit && matched == 0 {
 		return .None
 	}
-	if !known {
+	at := table_find(acc, id)
+	if at < 0 {
 		key, kerr := col_text(st, 0, context.allocator)
 		if kerr != .None {
 			return kerr
 		}
-		entry.key = key
-		entry.page = u32(col_i64(st, 1))
-		acc^[key] = entry
-		return .None
+		added, terr := table_add(acc, Slot{key = key, page = u32(col_i64(st, 1))})
+		if terr != .None {
+			return terr
+		}
+		at = added
 	}
-	acc^[entry.key] = entry
+	if whole_hit {
+		acc.entries[at].whole = true
+	}
+	acc.entries[at].count += matched
 	return .None
 }
 
@@ -490,7 +551,11 @@ hydrate :: proc(
 	}
 	filled := 0
 	for c in cands {
-		key := Key{scope = q.scope, kind = q.kind, id = c.id}
+		key := Key {
+			scope = q.scope,
+			kind  = q.kind,
+			id    = c.id,
+		}
 		rec, found, lerr := load_record(ix, key, out)
 		if lerr != .None || !found {
 			abort_hits(made, filled, out)
@@ -506,13 +571,13 @@ hydrate :: proc(
 			return nil, herr
 		}
 		made[filled] = Hit {
-			record = rec,
-			stage = c.stage,
-			score = c.score,
-			coverage = c.coverage,
-			field = field,
+			record      = rec,
+			stage       = c.stage,
+			score       = c.score,
+			coverage    = c.coverage,
+			field       = field,
 			match_count = count,
-			spans = spans,
+			spans       = spans,
 		}
 		filled += 1
 	}

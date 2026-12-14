@@ -25,15 +25,23 @@ State :: struct {
 }
 
 SCOPES := [2]string{"s1", "s2"}
-KINDS := [2]string{"page", "message"}
+KINDS := [3]string{"page", "message", "document"}
 WORDS := [3]string{"old", "new", "mid"}
 PROBES := [3]int{-1, 0, 1}
 
-ids_for :: proc(kind: string) -> [2]string {
-	if kind == "page" {
-		return {"0", "1"}
+// The id "0" is shared by all three kinds, so a cross-kind collision is part of every trace.
+PAGE_IDS := [2]string{"0", "1"}
+MESSAGE_IDS := [3]string{"0", "m1", "m2"}
+DOCUMENT_IDS := [2]string{"0", "d1"}
+
+ids_for :: proc(kind: string) -> []string {
+	switch kind {
+	case "page":
+		return PAGE_IDS[:]
+	case "document":
+		return DOCUMENT_IDS[:]
 	}
-	return {"m1", "m2"}
+	return MESSAGE_IDS[:]
 }
 
 kind_of :: proc(name: string) -> (search.Kind, bool) {
@@ -42,11 +50,20 @@ kind_of :: proc(name: string) -> (search.Kind, bool) {
 		return .Page, true
 	case "message":
 		return .Message, true
+	case "document":
+		return .Document, true
 	}
 	return .Document, false
 }
 
-// The record the model stands for: the word is both title and body.
+// The body wraps the word in a letter on each side, so the word is a token of the title
+// only and a mere substring of the body. Word probes reach the strict path through the
+// title, and prefix probes reach the substring paths through both fields.
+body_of :: proc(word: string) -> string {
+	return fmt.tprintf("x%sx", word)
+}
+
+// The record the model stands for: the title is the word and the body wraps it.
 record_for :: proc(scope, kind_name, id: string, page: int, word: string) -> (search.Record, bool) {
 	kind, ok := kind_of(kind_name)
 	if !ok || page < 0 {
@@ -56,7 +73,7 @@ record_for :: proc(scope, kind_name, id: string, page: int, word: string) -> (se
 			key = search.Key{scope, kind, id},
 			page = u32(page),
 			title = word,
-			body = word,
+			body = body_of(word),
 			metadata = fmt.tprintf("m-%s", word),
 		},
 		true
@@ -259,6 +276,65 @@ join :: proc(ids: []string) -> string {
 	return strings.join(ids, ",", context.temp_allocator)
 }
 
+// One spelling of a probe and the stage that must serve it.
+Variant :: struct {
+	word:    string,
+	text:    string,
+	relaxed: bool,
+	stage:   search.Stage,
+}
+
+probe_variants :: proc(word: string) -> [4]Variant {
+	return [4]Variant {
+		{word, word, false, .Strict},
+		{word, fmt.tprintf("%s %s", strings.to_upper(word, context.temp_allocator), word), true, .Strict},
+		{word, word[:2], false, .Substring},
+		{word, fmt.tprintf("x%s", word[:2]), false, .Substring},
+	}
+}
+
+// Compares a real result with the model: exact key set, no duplicates, and for every hit
+// the scope, kind, page filter, stage, stored fields and a counted, nonempty highlight.
+check_hits :: proc(hits: []search.Hit, request: search.Query, variant: Variant, want: []string, probe: int) -> bool {
+	actual := make([dynamic]string, context.temp_allocator)
+	for hit in hits {
+		key := hit.record.key
+		if key.scope != request.scope || key.kind != request.kind {
+			fmt.eprintln("hit from another scope or kind:", key)
+			return false
+		}
+		if probe >= 0 && int(hit.record.page) != probe {
+			fmt.eprintln("hit outside the page filter:", key.id, hit.record.page)
+			return false
+		}
+		if hit.stage != variant.stage {
+			fmt.eprintln("hit", key.id, "served by", hit.stage, "expected", variant.stage)
+			return false
+		}
+		if hit.record.title != variant.word || hit.record.body != body_of(variant.word) {
+			fmt.eprintln("hit", key.id, "carries other fields:", hit.record.title, hit.record.body)
+			return false
+		}
+		if hit.match_count < 1 || len(hit.spans) == 0 {
+			fmt.eprintln("hit", key.id, "has no counted highlight")
+			return false
+		}
+		append(&actual, key.id)
+	}
+	slice.sort(actual[:])
+	for i in 1 ..< len(actual) {
+		if actual[i] == actual[i - 1] {
+			fmt.eprintln("duplicate hit", actual[i])
+			return false
+		}
+	}
+	if !slice.equal(actual[:], want) {
+		fmt.eprintfln("actual [%s]", join(actual[:]))
+		return false
+	}
+	return true
+}
+
 matches :: proc(p: ^State, row: q.Row) -> bool {
 	if p.ix == nil {
 		fmt.eprintln("no index")
@@ -299,7 +375,7 @@ matches :: proc(p: ^State, row: q.Row) -> bool {
 				good := true
 				if found {
 					good = int(got.page) == want.page &&
-					       got.body == want.word &&
+					       got.body == body_of(want.word) &&
 					       got.title == want.word &&
 					       got.metadata == fmt.tprintf("m-%s", want.word)
 					if !good {
@@ -320,41 +396,58 @@ matches :: proc(p: ^State, row: q.Row) -> bool {
 			kind, _ := kind_of(kind_name)
 			for word in WORDS {
 				for probe in PROBES {
+					if kind == .Document && probe >= 0 {
+						// Documents have no page. The index refuses the filter and returns nothing.
+						refused, refusal := search.query(
+							p.ix,
+							search.Query{scope = scope, kind = kind, text = word, filter_page = true, page = u32(probe), limit = 100},
+						)
+						if refusal != .Invalid || refused != nil {
+							fmt.eprintln("document page filter: got", refusal, "expected Invalid and no hits")
+							return false
+						}
+						continue
+					}
 					want, built := expected_ids(posts, scope, kind_name, word, probe)
 					if !built {
 						fmt.eprintln("malformed expected posting")
 						return false
 					}
-					request := search.Query {
-						scope       = scope,
-						kind        = kind,
-						text        = word,
-						filter_page = probe >= 0,
-						page        = u32(max(probe, 0)),
-						limit       = 100,
-					}
-					hits, err := search.query(p.ix, request)
-					if err != .None {
-						fmt.eprintln("query failed:", err)
-						return false
-					}
-					actual := make([dynamic]string, context.temp_allocator)
-					for hit in hits {
-						append(&actual, hit.record.key.id)
-					}
-					defer search.free_hits(hits)
-					slice.sort(actual[:])
-					if !slice.equal(actual[:], want) {
-						fmt.eprintfln(
-							"query scope=%s kind=%s word=%s page=%d: expected [%s] actual [%s]",
-							scope,
-							kind_name,
-							word,
-							probe,
-							join(want),
-							join(actual[:]),
-						)
-						return false
+					// Every spelling reaches the same rows by a different route: the word as a
+					// token (strict), a repeated relaxed term (strict, one distinct term), a
+					// two letter prefix (short path) and a three letter piece of the body
+					// (trigram path). The latter two are substring stage hits.
+					for variant in probe_variants(word) {
+						request := search.Query {
+							scope       = scope,
+							kind        = kind,
+							text        = variant.text,
+							relaxed     = variant.relaxed,
+							filter_page = probe >= 0,
+							page        = u32(max(probe, 0)),
+							limit       = 100,
+						}
+						hits, err := search.query(p.ix, request)
+						if err != .None {
+							fmt.eprintln("query failed:", err)
+							return false
+						}
+						good := check_hits(hits, request, variant, want, probe)
+						if !good {
+							fmt.eprintfln(
+								"query scope=%s kind=%s text=%q relaxed=%v page=%d: expected [%s]",
+								scope,
+								kind_name,
+								variant.text,
+								variant.relaxed,
+								probe,
+								join(want),
+							)
+						}
+						search.free_hits(hits)
+						if !good {
+							return false
+						}
 					}
 				}
 			}

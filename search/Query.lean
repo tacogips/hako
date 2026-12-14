@@ -106,6 +106,19 @@ def impl (limit : Nat) (acc : List Nat) : List Nat → List Nat
 def guarded (valid : Bool) (limit : Nat) (stages : List (List Nat)) : List Nat :=
   if valid then merge limit stages else []
 
+/-! ## Substring needles -/
+
+/-- Needles of the substring stage (`wants_term_needles` and `substring_stage` in
+search/search.odin). The whole trimmed text comes first. In relaxed mode the distinct terms
+follow, unless the whole text already is the one distinct term. A repeated term such as
+"foo  FOO" has one distinct term and a whole text that differs from it, so that term must
+still be a needle. -/
+def needles (relaxed : Bool) (whole : List Char) (terms : List (List Char)) : List (List Char) :=
+  match relaxed, terms with
+  | true, [t] => if t = whole then [whole] else [whole, t]
+  | true, t :: u :: rest => whole :: t :: u :: rest
+  | _, _ => [whole]
+
 -- PROOFS
 
 /-! ### Quoting -/
@@ -301,3 +314,46 @@ theorem impl_eq_merge (limit : Nat) (stages : List (List Nat)) :
     impl limit [] stages.flatten = merge limit stages := by
   have h := impl_spec limit stages.flatten [] (by simp)
   simpa [merge] using h
+
+/-! ### Substring needles -/
+
+/-- Strict mode searches for the whole literal only. -/
+theorem needles_strict (whole : List Char) (ts : List (List Char)) :
+    needles false whole ts = [whole] := by
+  cases ts <;> rfl
+
+/-- A repeated relaxed term has one distinct term. It is a needle of its own. -/
+theorem needles_repeat (whole t : List Char) (h : t ≠ whole) :
+    needles true whole [t] = [whole, t] := by
+  show (if t = whole then [whole] else [whole, t]) = [whole, t]
+  exact ite_eq_right h
+
+/-- When the whole text is the one term, there is no second needle. -/
+theorem needles_single (whole : List Char) :
+    needles true whole [whole] = [whole] := by
+  show (if whole = whole then [whole] else [whole, whole]) = [whole]
+  exact ite_eq_left rfl
+
+/-- Several distinct terms are all needles after the whole text. -/
+theorem needles_multi (whole t u : List Char) (rest : List (List Char)) :
+    needles true whole (t :: u :: rest) = whole :: t :: u :: rest := rfl
+
+/-- In relaxed mode no distinct term is skipped: each is a needle (or is the whole text,
+which always is one). -/
+theorem needles_cover (whole x : List Char) (ts : List (List Char)) (hx : x ∈ ts) :
+    x ∈ needles true whole ts := by
+  match ts, hx with
+  | [], hx => exact absurd hx (by simp)
+  | [t], hx =>
+    have hxt : x = t := by simpa using hx
+    rw [hxt]
+    show t ∈ (if t = whole then [whole] else [whole, t])
+    split
+    · rename_i h
+      first
+        | simp [h]
+        | exact List.mem_singleton.mpr h
+    · simp
+  | t :: u :: rest, hx =>
+    show x ∈ whole :: t :: u :: rest
+    exact List.mem_cons_of_mem whole hx

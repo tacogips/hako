@@ -168,7 +168,9 @@ determines word equivalence.
    or the preceding scoped stages found nothing. In strict mode require the
    entire trimmed literal contiguously within one field. In relaxed mode also
    accept individual term substrings, scoring by the fraction of distinct
-   terms found across fields. A whole literal has coverage 1. Sort by coverage
+   terms found across fields. This also holds when the text repeats one term
+   (`foo  FOO`): the one distinct term is still searched alone, because the
+   whole text differs from it. A whole literal has coverage 1. Sort by coverage
    descending and expose coverage as score. For each needle of at least three
    Unicode scalars use a quoted phrase MATCH on the FTS5 trigram table and
    verify literal containment. For one or two scalars stream only the filtered
@@ -190,7 +192,9 @@ overlapping term ranges. Count the resulting matches over the **entire chosen
 field** before clipping. Window around the first match with 40 Unicode scalars
 on each side for pages/messages and 60 for documents, saturating at field
 bounds. Emit consecutive nonempty matched and plain runs clipped to the
-window. Span offsets are absolute half-open **byte** offsets into the chosen
+window. Occurrences that touch (`ab` in `abab`) are counted separately but
+form one matched run, so matched and plain runs always alternate and
+`match_count` can exceed the number of matched spans. Span offsets are absolute half-open **byte** offsets into the chosen
 original field, suitable for `text[span.start:span.end]`. No split UTF-8
 scalars. If tokenization matches without a literal, return count zero and an
 unmarked leading window of twice the context width from body or first nonempty

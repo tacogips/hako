@@ -5,10 +5,11 @@
 // `safe` relates them. A mutation that forgets a posting (stale word), keeps an orphan, or
 // answers a probe from the wrong scope, kind or page breaks `safe`.
 //
-// The domain is finite: two scopes, two kinds, colliding ids, pages 0 and 1, and three
-// words. Page records use ids "0" and "1" and must carry the matching page. Rejected
-// inputs (a page record whose page disagrees with its id, or a rebuild batch with a
-// foreign or duplicate key) leave every value unchanged. Every step records its
+// The domain is finite: two scopes, three kinds (page, message, document), ids that
+// collide across scopes and kinds, pages 0 and 1, and three words. Page records use ids
+// "0" and "1" and must carry the matching page. Documents have page 0. Rejected inputs
+// (a page record whose page disagrees with its id, a document with page 1, or a rebuild
+// batch with a foreign or duplicate key) leave every value unchanged. Every step records its
 // operation and inputs in the post-state so a driver can replay it on the real index.
 module index {
   type Key = { scope: str, kind: str, id: str }
@@ -16,15 +17,19 @@ module index {
   type Item = { scope: str, kind: str, id: str, page: int, word: str }
 
   val SCOPES = Set("s1", "s2")
-  val KINDS = Set("page", "message")
+  val KINDS = Set("page", "message", "document")
   val WORDS = Set("old", "new", "mid")
   val PAGES = Set(0, 1)
   // -1 means no page filter.
   val PROBES = Set(-1, 0, 1)
 
-  def idsOf(kd: str): Set[str] = if (kd == "page") Set("0", "1") else Set("m1", "m2")
+  // The id "0" exists in every kind, so one id collides across kinds as well as scopes.
+  def idsOf(kd: str): Set[str] =
+    if (kd == "page") Set("0", "1") else if (kd == "document") Set("0", "d1") else Set("0", "m1", "m2")
   def pageOf(i: str): int = if (i == "1") 1 else 0
-  def pagesOf(kd: str, i: str): Set[int] = if (kd == "page") Set(pageOf(i)) else PAGES
+  // A page record carries the page of its id, a document has page 0, a message any page.
+  def pagesOf(kd: str, i: str): Set[int] =
+    if (kd == "page") Set(pageOf(i)) else if (kd == "document") Set(0) else PAGES
   def keyOf(it: Item): Key = { scope: it.scope, kind: it.kind, id: it.id }
   def rowOf(it: Item): Row = { page: it.page, word: it.word }
 
@@ -88,6 +93,25 @@ module index {
       kind' = "page",
       id' = i,
       page' = p,
+      word' = w,
+      batch' = List(),
+      accepted' = false,
+    }
+  }
+
+  // A document with a nonzero page is rejected without any change.
+  action upsertBadDoc = {
+    nondet s = SCOPES.oneOf()
+    nondet i = Set("0", "d1").oneOf()
+    nondet w = WORDS.oneOf()
+    all {
+      rows' = rows,
+      posts' = posts,
+      op' = "upsert",
+      scope' = s,
+      kind' = "document",
+      id' = i,
+      page' = 1,
       word' = w,
       batch' = List(),
       accepted' = false,
@@ -168,6 +192,7 @@ module index {
   action step = any {
     upsertOk,
     upsertBad,
+    upsertBadDoc,
     removeAny,
     rebuild,
     readOnly,

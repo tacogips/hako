@@ -43,7 +43,7 @@ put :: proc(t: ^testing.T, ix: ^Index, row: Record) {
 	testing.expect_value(t, upsert(ix, row), Error.None)
 }
 
-@(private = "file")
+@(private)
 ids_of :: proc(hits: []Hit) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	for h, i in hits {
@@ -75,16 +75,30 @@ q_of :: proc(scope: string, kind: Kind, text: string, relaxed := false, limit :=
 @(test)
 test_phrase_quoting :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	testing.expect_value(t, fts_phrase(`a"b`), `"a""b"`)
-	testing.expect_value(t, fts_phrase(`\ : * ( ) % _`), `"\ : * ( ) % _"`)
-	p := parse_query(`  a"b OR  A"B NOT  `)
+	quoted, qerr := fts_phrase(`a"b`)
+	testing.expect_value(t, qerr, Error.None)
+	testing.expect_value(t, quoted, `"a""b"`)
+	punct, perr := fts_phrase(`\ : * ( ) % _`)
+	testing.expect_value(t, perr, Error.None)
+	testing.expect_value(t, punct, `"\ : * ( ) % _"`)
+	p, parse_err := parse_query(`  a"b OR  A"B NOT  `)
+	testing.expect_value(t, parse_err, Error.None)
 	testing.expect_value(t, len(p.terms), 3)
-	testing.expect_value(t, fts_and(p.terms), `"a""b" AND "OR" AND "NOT"`)
-	blank := parse_query(" \t\n ")
+	expr, eerr := fts_and(p.terms)
+	testing.expect_value(t, eerr, Error.None)
+	testing.expect_value(t, expr, `"a""b" AND "OR" AND "NOT"`)
+	blank, blank_err := parse_query(" \t\n ")
+	testing.expect_value(t, blank_err, Error.None)
 	testing.expect_value(t, len(blank.terms), 0)
-	testing.expect(t, !term_has_tokens(fold_runes("!!")), "punctuation has no tokens")
-	testing.expect(t, !term_has_tokens(fold_runes("😀")), "emoji has no tokens")
-	testing.expect(t, term_has_tokens(fold_runes("検索")), "kanji has tokens")
+	testing.expect(t, !has_tokens("!!"), "punctuation has no tokens")
+	testing.expect(t, !has_tokens("😀"), "emoji has no tokens")
+	testing.expect(t, has_tokens("検索"), "kanji has tokens")
+}
+
+@(private = "file")
+has_tokens :: proc(s: string) -> bool {
+	folded, err := fold_runes(s)
+	return err == .None && term_has_tokens(folded)
 }
 
 // --- storage ---------------------------------------------------------------------
@@ -263,7 +277,7 @@ test_page_ties_are_numeric :: proc(t: ^testing.T) {
 	expect_ids(t, ix, q_of("w", .Page, "same", limit = 12), "0,1,2,3,4,5,6,7,8,9,10,11")
 }
 
-@(private = "file")
+@(private)
 slice_reverse :: proc(rows: []Record) {
 	i, j := 0, len(rows) - 1
 	for i < j {
@@ -491,7 +505,7 @@ test_failed_write_rolls_back :: proc(t: ^testing.T) {
 
 // --- highlights --------------------------------------------------------------------------
 
-@(private = "file")
+@(private)
 expect_window :: proc(t: ^testing.T, h: Hit, loc := #caller_location) {
 	text := field_text(h.record, h.field)
 	prev := -1
@@ -620,7 +634,7 @@ fresh_dir :: proc(name: string) -> string {
 	return dir
 }
 
-@(private = "file")
+@(private)
 read_all :: proc(path: string) -> string {
 	data, err := os.read_entire_file(path, context.temp_allocator)
 	if err != nil {
@@ -629,7 +643,7 @@ read_all :: proc(path: string) -> string {
 	return string(data)
 }
 
-@(private = "file")
+@(private)
 write_all :: proc(path: string, content: string) -> bool {
 	return os.write_entire_file(path, transmute([]byte)content) == nil
 }

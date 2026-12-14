@@ -70,23 +70,47 @@ fold_rune :: proc(r: rune) -> rune {
 	return unicode.to_lower(r)
 }
 
+// Counts exactly the scalars that `for r in s` visits, so a fill loop cannot overrun.
 @(private)
-fold_runes :: proc(s: string) -> []rune {
-	out := make([]rune, utf8.rune_count_in_string(s))
-	k := 0
-	for r in s {
-		out[k] = fold_rune(r)
-		k += 1
+count_scalars :: proc(s: string) -> int {
+	n := 0
+	for _ in s {
+		n += 1
 	}
-	return out
+	return n
 }
 
+// Folded scalars of s from context.allocator. An allocation failure is reported and never
+// leaves a short slice behind.
 @(private)
-fold_into :: proc(buf: ^[dynamic]rune, s: string) {
+fold_runes :: proc(s: string) -> (out: []rune, err: Error) {
+	n := count_scalars(s)
+	if n == 0 {
+		return nil, .None
+	}
+	buf, merr := make([]rune, n)
+	if merr != nil {
+		return nil, .Allocation
+	}
+	k := 0
+	for r in s {
+		buf[k] = fold_rune(r)
+		k += 1
+	}
+	return buf, .None
+}
+
+// Refills a reusable buffer. On failure the buffer is cleared, so stale text is never read.
+@(private)
+fold_into :: proc(buf: ^[dynamic]rune, s: string) -> Error {
 	clear(buf)
 	for r in s {
-		append(buf, fold_rune(r))
+		if _, aerr := append(buf, fold_rune(r)); aerr != nil {
+			clear(buf)
+			return .Allocation
+		}
 	}
+	return .None
 }
 
 // First index of needle within hay, or -1. A needle must not be empty.
@@ -146,7 +170,7 @@ Parsed :: struct {
 // Trims Unicode whitespace, splits on whitespace and keeps the first spelling of each
 // distinct case-insensitive term. Allocates from context.allocator (a scratch arena).
 @(private)
-parse_query :: proc(text: string) -> Parsed {
+parse_query :: proc(text: string) -> (parsed: Parsed, err: Error) {
 	first, last := -1, 0
 	for r, i in text {
 		if !unicode.is_space(r) {
@@ -157,7 +181,7 @@ parse_query :: proc(text: string) -> Parsed {
 		}
 	}
 	if first < 0 {
-		return Parsed{}
+		return Parsed{}, .None
 	}
 	trimmed := text[first:last]
 	terms := make([dynamic]Term)
@@ -165,7 +189,9 @@ parse_query :: proc(text: string) -> Parsed {
 	for r, i in trimmed {
 		if unicode.is_space(r) {
 			if start >= 0 {
-				add_term(&terms, trimmed[start:i])
+				if aerr := add_term(&terms, trimmed[start:i]); aerr != .None {
+					return Parsed{}, aerr
+				}
 				start = -1
 			}
 		} else if start < 0 {
@@ -173,7 +199,9 @@ parse_query :: proc(text: string) -> Parsed {
 		}
 	}
 	if start >= 0 {
-		add_term(&terms, trimmed[start:])
+		if aerr := add_term(&terms, trimmed[start:]); aerr != .None {
+			return Parsed{}, aerr
+		}
 	}
 	all_usable := true
 	for t in terms {
@@ -181,13 +209,18 @@ parse_query :: proc(text: string) -> Parsed {
 			all_usable = false
 		}
 	}
-	return Parsed {
-		trimmed = trimmed,
-		whole = fold_runes(trimmed),
-		terms = terms[:],
-		non_ascii = has_non_ascii(trimmed),
-		all_usable = all_usable,
+	whole, werr := fold_runes(trimmed)
+	if werr != .None {
+		return Parsed{}, werr
 	}
+	return Parsed {
+			trimmed = trimmed,
+			whole = whole,
+			terms = terms[:],
+			non_ascii = has_non_ascii(trimmed),
+			all_usable = all_usable,
+		},
+		.None
 }
 
 // SQLite ext/fts5/fts5Int.h truncates longer tokens. Route them through
@@ -196,45 +229,92 @@ parse_query :: proc(text: string) -> Parsed {
 FTS5_TOKEN_BYTES :: 32768
 
 @(private)
-add_term :: proc(terms: ^[dynamic]Term, text: string) {
-	folded := fold_runes(text)
+add_term :: proc(terms: ^[dynamic]Term, text: string) -> Error {
+	folded, ferr := fold_runes(text)
+	if ferr != .None {
+		return ferr
+	}
 	for t in terms {
 		if slice.equal(t.folded, folded) {
-			return
+			return .None
 		}
 	}
-	append(terms, Term{text = text, folded = folded, usable = len(text) < FTS5_TOKEN_BYTES && term_has_tokens(folded)})
+	entry := Term{text = text, folded = folded, usable = len(text) < FTS5_TOKEN_BYTES && term_has_tokens(folded)}
+	if _, aerr := append(terms, entry); aerr != nil {
+		return .Allocation
+	}
+	return .None
 }
 
-// A literal FTS5 phrase: surrounded by double quotes with each internal quote doubled.
+// Bytes of the quoted phrase for term: the term, each quote doubled, and two delimiters.
 @(private)
-fts_phrase :: proc(term: string, allocator := context.allocator) -> string {
-	b := strings.builder_make(allocator)
-	strings.write_byte(&b, '"')
+phrase_len :: proc(term: string) -> int {
+	n := len(term) + 2
+	for i in 0 ..< len(term) {
+		if term[i] == '"' {
+			n += 1
+		}
+	}
+	return n
+}
+
+// Writes the quoted phrase for term at the start of dst, which must hold phrase_len bytes.
+@(private)
+write_phrase :: proc(dst: []u8, term: string) -> int {
+	k := 0
+	dst[k] = '"'
+	k += 1
 	for i in 0 ..< len(term) {
 		ch := term[i]
 		if ch == '"' {
-			strings.write_byte(&b, '"')
+			dst[k] = '"'
+			k += 1
 		}
-		strings.write_byte(&b, ch)
+		dst[k] = ch
+		k += 1
 	}
-	strings.write_byte(&b, '"')
-	return strings.to_string(b)
+	dst[k] = '"'
+	k += 1
+	return k
+}
+
+// A literal FTS5 phrase: surrounded by double quotes with each internal quote doubled.
+// The exact size is computed first, so there is a single allocation to check and free.
+@(private)
+fts_phrase :: proc(term: string, allocator := context.allocator) -> (phrase: string, err: Error) {
+	buf, merr := make([]u8, phrase_len(term), allocator)
+	if merr != nil {
+		return "", .Allocation
+	}
+	write_phrase(buf, term)
+	return string(buf), .None
 }
 
 // Quoted phrases joined by AND. Only this builder emits operators.
 @(private)
-fts_and :: proc(terms: []Term, allocator := context.allocator) -> string {
-	b := strings.builder_make(allocator)
+fts_and :: proc(terms: []Term, allocator := context.allocator) -> (expr: string, err: Error) {
+	total := 0
 	for t, i in terms {
 		if i > 0 {
-			strings.write_string(&b, " AND ")
+			total += len(" AND ")
 		}
-		p := fts_phrase(t.text, allocator)
-		strings.write_string(&b, p)
-		delete(p, allocator)
+		total += phrase_len(t.text)
 	}
-	return strings.to_string(b)
+	if total == 0 {
+		return "", .None
+	}
+	buf, merr := make([]u8, total, allocator)
+	if merr != nil {
+		return "", .Allocation
+	}
+	k := 0
+	for t, i in terms {
+		if i > 0 {
+			k += copy(buf[k:], " AND ")
+		}
+		k += write_phrase(buf[k:], t.text)
+	}
+	return string(buf), .None
 }
 
 // Tie order inside every ranked list: numeric page for pages, then binary id.
