@@ -1,3 +1,4 @@
+#+test
 package search
 
 // Independent differential, boundary, allocation and integration tests.

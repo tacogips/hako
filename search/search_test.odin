@@ -1,3 +1,4 @@
+#+test
 package search
 
 // Core offline tests. File fixtures live only under .raven/search-test-files.

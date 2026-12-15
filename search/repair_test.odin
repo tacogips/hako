@@ -1,3 +1,4 @@
+#+test
 package search
 
 // Regression tests for the round 2 review. Each test is built so that the earlier defect

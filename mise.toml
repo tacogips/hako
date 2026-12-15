@@ -89,5 +89,6 @@ depends = ["build:sqlite"]
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
-python .agents/skills/odin-package-design/scripts/deps.py tests/consumer --collection hako=. --require search --forbid search/replay
+python "$deps" tests/consumer --collection hako=. --require search --forbid search/replay --forbid-tests-under search
+python "$deps" search/replay --require search --forbid-tests-under search
 '''

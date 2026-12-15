@@ -12,9 +12,11 @@ the embedded library. Consider separating text matching only if another
 consumer needs that logic without linking SQLite. Preserve exact byte
 ranges and short-query behavior in differential tests.
 
-After the SQLite build, check an external consumer. Inspect its linked
+Mark test sources with `#+test` so importing the library excludes them.
+After the SQLite build, check an external consumer and the replay driver. Inspect its linked
 libraries separately because the source list cannot establish static linkage.
 
 ```sh
-mise exec -- python .agents/skills/odin-package-design/scripts/deps.py tests/consumer --collection hako=. --require search --forbid search/replay
+mise exec -- python .agents/skills/odin-package-design/scripts/deps.py tests/consumer --collection hako=. --require search --forbid search/replay --forbid-tests-under search
+mise exec -- python .agents/skills/odin-package-design/scripts/deps.py search/replay --require search --forbid-tests-under search
 ```
