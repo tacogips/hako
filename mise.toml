@@ -28,6 +28,7 @@ linux-arm64 = { asset_pattern = "lean-*-linux_aarch64.tar.zst" }
 windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
 
 [tasks."build:raven"]
+depends = ["builds:prepare"]
 run = [
   "mkdir -p .raven",
   "odin build vendor/raven/cli -out:.raven/raven",
@@ -45,7 +46,7 @@ depends = ["test:sqlite", "test:embedded", "test:consumer", "test:search"]
 depends = ["verify:packages", "test:public", "test:lean", "test:quint"]
 
 [tasks."test:sqlite"]
-depends = ["build:sqlite"]
+depends = ["builds:prepare", "build:sqlite"]
 run = [
   "odin build tests/sqlite -vet -out:.raven/sqlite-check",
   ".raven/sqlite-check",
@@ -53,7 +54,7 @@ run = [
 ]
 
 [tasks."test:embedded"]
-depends = ["build:sqlite"]
+depends = ["builds:prepare", "build:sqlite"]
 run = [
   "odin build examples/embedded -collection:hako=. -vet -out:.raven/embedded",
   ".raven/embedded",
@@ -61,14 +62,14 @@ run = [
 ]
 
 [tasks."test:consumer"]
-depends = ["build:sqlite"]
+depends = ["builds:prepare", "build:sqlite"]
 run = [
   "odin build tests/consumer -collection:hako=. -vet -out:.raven/consumer",
   '.raven/consumer "$(mktemp -d .raven/consumer.XXXXXX)/index.db"',
 ]
 
 [tasks."test:search"]
-depends = ["build:sqlite"]
+depends = ["builds:prepare", "build:sqlite"]
 run = "odin test search -vet -out:.raven/search-tests"
 
 [tasks."test:lean"]
@@ -85,10 +86,16 @@ run = [
 ]
 
 [tasks."verify:packages"]
-depends = ["build:sqlite"]
+depends = ["builds:prepare", "build:sqlite"]
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 python "$deps" tests/consumer --collection hako=. --require search --forbid search/replay --forbid-tests-under search
 python "$deps" search/replay --require search --forbid-tests-under search
 '''
+
+[tasks."builds:prepare"]
+run = "python -B vendor/raven/cli/build_paths.py --project ."
+
+[tasks."builds:migrate"]
+run = "python -B vendor/raven/cli/build_paths.py --project . --migrate"
