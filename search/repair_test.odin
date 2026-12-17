@@ -2,7 +2,7 @@
 package search
 
 // Regression tests for the round 2 review. Each test is built so that the earlier defect
-// makes it fail. Fixtures live only under .raven/search-test-files.
+// makes it fail. Fixtures live only in private directories under .raven.
 //
 // The allocation sweeps do not sample. Each one first counts the allocator requests of one
 // call, then fails request 0, 1, 2 ... in turn and requires that the sweep ends exactly at

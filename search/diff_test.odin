@@ -7,7 +7,7 @@ package search
 // It models the documented contract with plain slices: ASCII tokens split on non-alphanumerics,
 // case-insensitive literal containment per field, and the stage order from design.md.
 // Shared helpers (mk, open_ok, put, expect_ids, q_of, fresh_dir) come from search_test.odin.
-// Fixtures live only under .raven/search-test-files.
+// Fixtures live only in private directories under .raven.
 
 import "core:fmt"
 import "core:mem"

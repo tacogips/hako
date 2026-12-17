@@ -117,12 +117,9 @@ fallback, page filter and limit 1.
 transaction begins) and `Index.wrap_scratch` / `wrap_user`. They are nil in use. Odin cannot
 hide struct fields, so treat `Index` as opaque.
 
-### Not verified in this pass
+### Verification
 
-This pass was edited without a compiler or test runner available (shell commands for Odin
-and mise needed approval). Nothing below has been compiled or run:
-`odin test search -vet -out:.raven/search-tests`, `mise run build:raven build:sqlite`,
-`.raven/raven lean prove search/Query.lean`, `.raven/raven quint check search/index.qnt`,
-the replay build and `RAVEN_RUNNER=search/replay .raven/raven quint test search/index.qnt safe 100 60 12345`.
-Run `odin doc search` or `odin doc search -all-packages` to confirm that no `sqlite3_*`,
-`SQLITE_*`, `SQL_*` or `readlink` name is exported.
+The [second review](review.md) records the execution of the repair tests,
+linkage checks, Lean proof audit and Quint replay. Reproduce the current
+checks with `mise run test`. The file-backed consumer runs in a separate
+process at each persistence boundary.

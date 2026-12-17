@@ -21,6 +21,10 @@ check :: proc(index: ^search.Index, text, scope, expected_id: string) {
 }
 
 main :: proc() {
+	if len(os.args) == 3 {
+		japanese(os.args[1], os.args[2])
+		return
+	}
 	assert(len(os.args) == 2)
 	path := os.args[1]
 	assert(!os.exists(path))

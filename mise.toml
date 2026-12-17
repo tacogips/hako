@@ -64,14 +64,24 @@ run = [
 
 [tasks."test:consumer"]
 depends = ["builds:prepare", "build:sqlite"]
-run = [
-  "odin build tests/consumer -collection:hako=. -vet -out:.raven/consumer",
-  '.raven/consumer "$(mktemp -d .raven/consumer.XXXXXX)/index.db"',
-]
+run = '''
+set -eu
+work=$(mktemp -d .raven/consumer.XXXXXXXX)
+odin build tests/consumer -collection:hako=. -vet -out:"$work/consumer"
+python scripts/audit.py "$work/consumer"
+"$work/consumer" "$work/index.db"
+for action in seed replace rebuild reject delete reopen; do
+  "$work/consumer" "$work/日本語 検索.db" "$action"
+done
+'''
 
 [tasks."test:search"]
 depends = ["builds:prepare", "build:sqlite"]
-run = "odin test search -vet -out:.raven/search-tests"
+run = '''
+set -eu
+work=$(mktemp -d .raven/search-tests.XXXXXXXX)
+odin test search -vet -out:"$work/search-tests"
+'''
 
 [tasks."test:lean"]
 depends = ["build:raven"]

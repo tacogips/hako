@@ -72,6 +72,12 @@ The [Lean model](search/Query.lean) covers phrase quoting and staged result
 merging. The native tests exercise SQLite, ranking, Japanese matches,
 file persistence, rollback, allocation ownership and caller-visible results.
 
+Run `mise run test:consumer` to exercise the public API against a file
+with a Japanese name. Six separate processes check 検, 検索 and 検索語
+across insertion, replacement, rebuild, rejected rebuilds, deletion and
+reopening. The test checks UTF-8 highlight offsets and verifies that records
+with the same ID in another scope or kind stay unchanged.
+
 The [Quint model](search/index.qnt) checks that postings and stored records
 agree after writes. Raven replays 100 sampled histories of up to 60 steps
 against fresh in-memory Hako indexes, checking scoped queries after each step.

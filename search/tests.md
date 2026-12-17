@@ -34,8 +34,11 @@ arena. Each failure must leave the handle usable and release owned memory.
 
 ## Round 2 regression tests (`search/repair_test.odin`)
 
-Each test fails on the code that the review criticized. Not yet executed in this pass
-(no compiler was available to the author). The coordinator runs `mise run test`.
+The [second review](review.md) records the results for the repair cases.
+Run `mise run test:search` for the package tests. Each file-backed test
+creates its own directory under `.raven` and removes only that directory.
+The repeated-name test checks that a second allocation preserves the first
+fixture and its marker.
 
 | Test | What it checks |
 |---|---|
