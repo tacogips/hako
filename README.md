@@ -28,12 +28,13 @@ with `search.free_hits` and close the index after use.
 The build works offline once dependencies and tools are installed. It
 generates the SQLite [amalgamation](https://sqlite.org/amalgamation.html)
 and compiles a static library under `.raven`. See `.raven/sqlite-build.json`
-for source revision, flags, compiler and SHA-256 hashes. See also
+for source revision, flags, compiler and SHA-256 hashes. The builder uses
+relative paths in a disposable export of the pinned SQLite tree so volumes
+with spaces work. Only the generation scripts in the export are adjusted. See also
 [embedded dependencies](THIRD_PARTY.md) and [API contract](search/design.md).
 
-A recursive clone fetches SQLite and skips the private Raven verification
-submodule. Run the native tests, embedding examples and linkage checks
-with public dependencies only.
+A recursive clone fetches SQLite and the public Raven verification tools.
+Run the native tests, embedding examples and linkage checks first.
 
 ```sh
 git clone --recurse-submodules https://github.com/tacogips/hako.git
@@ -41,9 +42,8 @@ cd hako
 mise run test:public
 ```
 
-Contributors with Raven access can also run the Lean proofs and Quint
-replays. Explicitly select the checkout strategy to fetch the pinned
-verification tools.
+Run the full suite for Lean proofs and Quint replays. Older clones that
+skipped Raven can fetch it with the explicit checkout command below.
 
 ```sh
 git submodule update --init --checkout vendor/raven

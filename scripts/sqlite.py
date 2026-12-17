@@ -45,8 +45,32 @@ def main():
         def run(*args):
             subprocess.run(args, cwd=build, check=True)
         run("tar", "-xf", "source.tar")
-        run("./upstream/configure", "--disable-shared", "--enable-fts5")
-        run("make", "-j2", "sqlite3.c")
+        # Autosetup canonicalizes both directories, including symlinked SSD
+        # paths. Give the exported recipe relative names for the fixed layout.
+        # Keep SQLite's own path checks and all amalgamation sources intact.
+        build = build / "upstream"
+        recipe = build / "hako.def"
+        recipe.write_text("set autosetup(srcdir) .\nset autosetup(builddir) .\n" + (build / "auto.def").read_text())
+        # mkfts5c interpolates the normalized path into an unquoted Tcl list.
+        # TOP=. supplies a relative script path, so retain it for each input.
+        generator = build / "ext/fts5/tool/mkfts5c.tcl"
+        original = generator.read_text()
+        normalize = "[file normalize [info script]]"
+        if original.count(normalize) != 1:
+            raise SystemExit("Review FTS5 generator paths for the new SQLite pin")
+        run("./configure", "--conf=hako.def", "--disable-shared", "--enable-fts5")
+        # Generate only the FTS5 inputs with relative paths. Restore the pinned
+        # generator before SQLite audits its source manifest and emits its ID.
+        generator.write_text(original.replace(normalize, "[info script]"))
+        run("make", "-j2", "TOP=.", "fts5.c")
+        generator.write_text(original)
+        run("make", "-j2", "TOP=.", "sqlite3.c")
+        source_id = (build / "manifest.uuid").read_bytes().strip()
+        for name in ("sqlite3.c", "sqlite3.h"):
+            with (build / name).open("rb") as generated:
+                ids = [line for line in generated if line.startswith(b"#define SQLITE_SOURCE_ID ")]
+            if len(ids) != 1 or not ids[0].rstrip().endswith(source_id + b'"'):
+                raise SystemExit(f"SQLite source identity mismatch in {name}")
         # Only this object enters the library. The shell and build tools stay here.
         run("cc", *flags, "-c", "sqlite3.c", "-o", "sqlite3.o")
         run("ar", "rcs", archive.name, "sqlite3.o")

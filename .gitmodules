@@ -1,7 +1,6 @@
 [submodule "vendor/raven"]
 	path = vendor/raven
 	url = https://github.com/tacogips/raven.git
-	update = none
 [submodule "vendor/sqlite"]
 	path = vendor/sqlite
 	url = https://github.com/sqlite/sqlite.git

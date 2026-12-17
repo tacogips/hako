@@ -36,6 +36,7 @@ run = [
 ]
 
 [tasks."build:sqlite"]
+depends = ["builds:prepare"]
 run = "python scripts/sqlite.py"
 
 [tasks."test:public"]
