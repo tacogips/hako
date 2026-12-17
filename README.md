@@ -28,7 +28,10 @@ with `search.free_hits` and close the index after use.
 The build works offline once dependencies and tools are installed. It
 generates the SQLite [amalgamation](https://sqlite.org/amalgamation.html)
 and compiles a static library under `.raven`. See `.raven/sqlite-build.json`
-for source revision, flags, compiler and SHA-256 hashes. The builder uses
+for source revision, flags, compiler and SHA-256 hashes. Concurrent builds
+sharing a Raven home use one advisory lock from cache validation through
+publication. A waiting builder checks all three artifact hashes after acquiring
+the lock. The builder uses
 relative paths in a disposable export of the pinned SQLite tree so volumes
 with spaces work. Only the generation scripts in the export are adjusted. See also
 [embedded dependencies](THIRD_PARTY.md) and [API contract](search/design.md).

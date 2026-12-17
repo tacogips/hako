@@ -1,5 +1,6 @@
 """Generate and compile the pinned SQLite amalgamation, entirely under .raven."""
 from pathlib import Path
+import fcntl
 import hashlib
 import json
 import os
@@ -24,6 +25,15 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 def main():
+    # The application and standalone tests may build this checkout at once.
+    # Keep the inode in place so every waiter locks the same file, including
+    # when .raven is a symlink. Recheck the cache only after taking the lock.
+    with (out / "sqlite-build.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        build_or_reuse()
+
+
+def build_or_reuse():
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=src, text=True).strip()
     if revision != pin:
         raise SystemExit("Unexpected SQLite revision. Check vendor/sqlite against the reviewed pin.")

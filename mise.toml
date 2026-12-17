@@ -49,6 +49,7 @@ depends = ["verify:packages", "test:public", "test:lean", "test:quint"]
 [tasks."test:sqlite"]
 depends = ["builds:prepare", "build:sqlite"]
 run = [
+  "python -B scripts/test_sqlite_lock.py",
   "odin build tests/sqlite -vet -out:.raven/sqlite-check",
   ".raven/sqlite-check",
   "python scripts/audit.py .raven/sqlite-check",
