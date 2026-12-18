@@ -2,3 +2,5 @@
 /_apalache-out
 /.riela/
 .DS_Store
+
+/ODIN-HANDOFF-*.md
