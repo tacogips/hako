@@ -776,3 +776,19 @@ test_busy_writer_is_reported_and_recovers :: proc(t: ^testing.T) {
 	expect_ids(t, a, q_of("w", .Message, "recovered"), "x")
 	expect_ids(t, a, q_of("w", .Message, "blocked"), "")
 }
+
+@(test)
+test_short_strict_requires_literal_before_limit :: proc(t: ^testing.T) {
+	ix := open_ok(t)
+	defer close(ix)
+	put(t, ix, mk("short", .Document, "a", 0, "", "検"))
+	put(t, ix, mk("short", .Document, "y", 0, "検。"))
+	put(t, ix, mk("short", .Document, "c", 0, "点検。次"))
+	put(t, ix, mk("short", .Document, "e", 0, "", "は"))
+	put(t, ix, mk("short", .Document, "f", 0, "そは\u3099屋"))
+	for relaxed in ([2]bool{false, true}) {
+		expect_ids(t, ix, q_of("short", .Document, "検。", relaxed, 1), "y")
+		expect_ids(t, ix, q_of("short", .Document, "検。", relaxed, 8), "y,c")
+		expect_ids(t, ix, q_of("short", .Document, "は\u3099", relaxed, 1), "f")
+	}
+}

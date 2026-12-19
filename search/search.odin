@@ -19,7 +19,7 @@ RRF_K :: 60.0
 
 @(private)
 SQL_WORD_RANK ::
-	"SELECT r.id, r.page, bm25(words, 3.0, 1.0, 2.0, 1.0) AS s " +
+	"SELECT r.id, r.page, bm25(words, 3.0, 1.0, 2.0, 1.0) AS s, r.title, r.body, r.tags, r.context_text " +
 	"FROM words CROSS JOIN records r ON r.rowid = words.rowid " +
 	"WHERE words MATCH ?1 AND r.scope = ?2 AND r.kind = ?3 AND (?4 = 0 OR r.page = ?5) " +
 	"ORDER BY s ASC, CASE WHEN r.kind = 1 THEN r.page ELSE 0 END ASC, r.id ASC LIMIT ?6"
@@ -124,7 +124,7 @@ collect :: proc(ix: ^Index, q: Query, p: Parsed) -> (merged: []Cand, err: Error)
 		if eerr != .None {
 			return nil, eerr
 		}
-		if rerr := ranked_rows(ix, expr, q, i64(q.limit), &strict); rerr != .None {
+		if rerr := ranked_rows(ix, expr, q, i64(q.limit), &strict, p.whole if p.non_ascii && len(p.whole) < SHORT_NEEDLE_RUNES else nil); rerr != .None {
 			return nil, rerr
 		}
 		for c in strict {
@@ -197,7 +197,7 @@ order_page_of :: proc(q: Query, page: u32) -> u32 {
 // One word MATCH ranked by weighted BM25 within the scoped, page-filtered rows.
 // score holds the raw bm25 value (lower is better).
 @(private)
-ranked_rows :: proc(ix: ^Index, match: string, q: Query, limit: i64, out: ^[dynamic]Cand) -> Error {
+ranked_rows :: proc(ix: ^Index, match: string, q: Query, limit: i64, out: ^[dynamic]Cand, needle: []rune = nil) -> Error {
 	st, err := stmt_prepare(ix.db, SQL_WORD_RANK)
 	if err != .None {
 		return err
@@ -207,8 +207,9 @@ ranked_rows :: proc(ix: ^Index, match: string, q: Query, limit: i64, out: ^[dyna
 		err = bind_scope(st, 2, q)
 	}
 	if err == .None {
-		err = bind_i64(st, 6, limit)
+		err = bind_i64(st, 6, -1 if len(needle) > 0 else limit)
 	}
+	buf: [dynamic]rune
 	for err == .None {
 		rc := sqlite3_step(st.h)
 		if rc == SQLITE_DONE {
@@ -217,6 +218,17 @@ ranked_rows :: proc(ix: ^Index, match: string, q: Query, limit: i64, out: ^[dyna
 		if rc != SQLITE_ROW {
 			err = rc_error(rc)
 			break
+		}
+		if len(needle) > 0 {
+			matched := false
+			for i in 3..<7 {
+				view, verr := col_view(st, i)
+				if verr != .None { err = verr; break }
+				if ferr := fold_into(&buf, view); ferr != .None { err = ferr; break }
+				if index_runes(buf[:], needle) >= 0 { matched = true; break }
+			}
+			if err != .None { break }
+			if !matched { continue }
 		}
 		id, ierr := col_text(st, 0, context.allocator)
 		if ierr != .None {
@@ -233,6 +245,7 @@ ranked_rows :: proc(ix: ^Index, match: string, q: Query, limit: i64, out: ^[dyna
 		if _, aerr := append(out, cand); aerr != nil {
 			err = .Allocation
 		}
+		if len(needle) > 0 && len(out) >= int(limit) { break }
 	}
 	ferr := stmt_close(&st)
 	if err == .None {
