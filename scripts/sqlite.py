@@ -28,7 +28,14 @@ def main():
     # The application and standalone tests may build this checkout at once.
     # Keep the inode in place so every waiter locks the same file, including
     # when .raven is a symlink. Recheck the cache only after taking the lock.
-    with (out / "sqlite-build.lock").open("a+b") as lock:
+    # A warm cache can be mounted read-only by a dependent verifier.
+    # flock still synchronizes on the existing inode in this mode.
+    path = out / "sqlite-build.lock"
+    try:
+        lock = path.open("rb")
+    except FileNotFoundError:
+        lock = path.open("a+b")
+    with lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         build_or_reuse()
 

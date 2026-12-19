@@ -10,6 +10,24 @@ import sqlite
 
 
 class BuildLock(unittest.TestCase):
+    def test_warm_cache_does_not_require_write_access(self):
+        with tempfile.TemporaryDirectory(dir=sqlite.out) as tmp:
+            dest = Path(tmp)
+            with patch.object(sqlite, "out", dest), patch.object(sqlite, "build_or_reuse") as check:
+                sqlite.main()
+                path = dest / "sqlite-build.lock"
+                path.chmod(0o400)
+                real_open = Path.open
+
+                def read_only(file, mode="r", *args, **kwargs):
+                    self.assertEqual(file, path)
+                    self.assertEqual(mode, "rb")
+                    return real_open(file, mode, *args, **kwargs)
+
+                with patch.object(Path, "open", read_only):
+                    sqlite.main()
+                self.assertEqual(check.call_count, 2)
+
     def test_lock_covers_cache_check_and_releases_after_failure(self):
         # A second open file description represents a competing builder.
         with tempfile.TemporaryDirectory(dir=sqlite.out) as tmp:
