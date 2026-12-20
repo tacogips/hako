@@ -21,8 +21,12 @@ flags = ["-O2", "-fPIC", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_OMIT_LOAD_EXTENSION",
 pin = "65ceee7c97b1ec3db2c2e76a78f3c254abc1d473"
 
 def digest(path):
+    # A fresh checkout may bootstrap directly with macOS Python 3.9.
+    checksum = hashlib.sha256()
     with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        while chunk := f.read(256 * 1024):
+            checksum.update(chunk)
+    return checksum.hexdigest()
 
 def main():
     # The application and standalone tests may build this checkout at once.

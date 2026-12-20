@@ -1,5 +1,6 @@
 """The SQLite cache check and publication share one per-output lock."""
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import tempfile
@@ -10,6 +11,13 @@ import sqlite
 
 
 class BuildLock(unittest.TestCase):
+    def test_digest_includes_all_chunks_and_tail(self):
+        with tempfile.TemporaryDirectory(dir=sqlite.out) as tmp:
+            sample = Path(tmp) / "input"
+            for data in (b"", bytes(range(256)) * 2048 + b"tail"):
+                sample.write_bytes(data)
+                self.assertEqual(sqlite.digest(sample), hashlib.sha256(data).hexdigest())
+
     def test_build_scratch_is_private_and_scoped(self):
         names = ("TMPDIR", "TMP", "TEMP")
         with patch.dict(os.environ, {key: "/missing" for key in names}):
