@@ -5,15 +5,14 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
 src = root / "vendor/sqlite"
 out = root / ".raven"
-out.mkdir(exist_ok=True)
 archive = out / "libhako_sqlite.a"
 amalgamation = out / "amalgamation"
-amalgamation.mkdir(exist_ok=True)
 files = (amalgamation / "sqlite3.c", amalgamation / "sqlite3.h", archive)
 stamp = out / "sqlite-build.json"
 flags = ["-O2", "-fPIC", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_OMIT_LOAD_EXTENSION",
@@ -28,7 +27,20 @@ def digest(path):
             checksum.update(chunk)
     return checksum.hexdigest()
 
+def prepare_output():
+    # Raven's pinned resolver owns .raven and _apalache-out placement. Run it
+    # before any output exists so direct callers honor the configured root.
+    # It fails closed on conflicts and reuses a valid warm link untouched.
+    subprocess.run([sys.executable, "-IB", str(root / "vendor/raven/cli/build_paths.py"),
+                    "--project", str(root)], check=True)
+
+
 def main():
+    prepare_output()
+    build_locked()
+
+
+def build_locked():
     # The application and standalone tests may build this checkout at once.
     # Keep the inode in place so every waiter locks the same file, including
     # when .raven is a symlink. Recheck the cache only after taking the lock.
@@ -65,6 +77,7 @@ def build_or_reuse():
             print("Verified cached SQLite amalgamation and archive", revision)
             return
 
+    amalgamation.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as temp:
         build = Path(temp).resolve()
         env = build_environment(build)

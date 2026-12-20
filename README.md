@@ -11,14 +11,15 @@ and initialize its pinned SQLite source from your application root.
 
 ```sh
 git submodule add https://github.com/tacogips/hako.git vendor/hako
-git -C vendor/hako submodule update --init --depth 1 vendor/sqlite
+git -C vendor/hako submodule update --init --depth 1 vendor/sqlite vendor/raven
 python3 vendor/hako/scripts/sqlite.py
-mkdir -p .raven
+python3 -IB vendor/hako/vendor/raven/cli/build_paths.py --project .
 odin build vendor/hako/examples/embedded -collection:hako=vendor/hako -out:.raven/embedded
 .raven/embedded
 ```
 
-Use `import "hako:search"` with the same collection flag in your app.
+Raven's pinned resolver is required even for native builds. It prepares each
+project's `.raven` output, so Odin never creates it. Use `import "hako:search"` with the same collection flag in your app.
 The [example](examples/embedded/main.odin) indexes the same document in
 two scopes and searches just one. Set a positive limit. Free query results
 with `search.free_hits` and close the index after use.

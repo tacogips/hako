@@ -30,7 +30,6 @@ windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
 [tasks."build:raven"]
 depends = ["builds:prepare"]
 run = [
-  "mkdir -p .raven",
   "odin build vendor/raven/cli -out:.raven/raven",
   ".raven/raven self-link .raven",
 ]
@@ -50,6 +49,7 @@ depends = ["verify:packages", "test:public", "test:lean", "test:quint"]
 depends = ["builds:prepare", "build:sqlite"]
 run = [
   "python -B scripts/test_sqlite_lock.py",
+  "python -B scripts/test_sqlite_entry.py",
   "odin build tests/sqlite -vet -out:.raven/sqlite-check",
   ".raven/sqlite-check",
   "python scripts/audit.py .raven/sqlite-check",

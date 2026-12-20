@@ -36,7 +36,7 @@ class BuildLock(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=sqlite.out) as tmp:
             dest = Path(tmp)
             with patch.object(sqlite, "out", dest), patch.object(sqlite, "build_or_reuse") as check:
-                sqlite.main()
+                sqlite.build_locked()
                 path = dest / "sqlite-build.lock"
                 path.chmod(0o400)
                 real_open = Path.open
@@ -47,7 +47,7 @@ class BuildLock(unittest.TestCase):
                     return real_open(file, mode, *args, **kwargs)
 
                 with patch.object(Path, "open", read_only):
-                    sqlite.main()
+                    sqlite.build_locked()
                 self.assertEqual(check.call_count, 2)
 
     def test_lock_covers_cache_check_and_releases_after_failure(self):
@@ -65,7 +65,7 @@ class BuildLock(unittest.TestCase):
 
                 with patch.object(sqlite, "out", dest), patch.object(sqlite, "build_or_reuse", fail_build):
                     with self.assertRaisesRegex(RuntimeError, "interrupted build"):
-                        sqlite.main()
+                        sqlite.build_locked()
                 probe()
                 self.assertTrue(os.path.samefile(dest / "sqlite-build.lock", other.fileno()))
 
