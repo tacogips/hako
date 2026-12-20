@@ -84,6 +84,9 @@ def build_or_reuse():
         normalize = "[file normalize [info script]]"
         if original.count(normalize) != 1:
             raise SystemExit("Review FTS5 generator paths for the new SQLite pin")
+        # The system Tcl may use a global temporary directory for exec
+        # redirections. Autosetup prefers a local jimsh0, which honors TMPDIR.
+        run("cc", "-o", "jimsh0", "autosetup/jimsh0.c")
         run("./configure", "--conf=hako.def", "--disable-shared", "--enable-fts5")
         # Generate only the FTS5 inputs with relative paths. Restore the pinned
         # generator before SQLite audits its source manifest and emits its ID.
