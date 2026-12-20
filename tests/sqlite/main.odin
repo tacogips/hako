@@ -22,6 +22,21 @@ main :: proc() {
 	// A failed expectation aborts the script with SQLITE_CONSTRAINT.
 	checks: cstring = `
 CREATE TABLE ok(value INTEGER NOT NULL CHECK(value=1));
+CREATE VIRTUAL TABLE words USING fts5(body, tokenize='unicode61 remove_diacritics 0');
+INSERT INTO words(rowid,body) VALUES(1,'apple'),(2,'apple 𬺰'),(3,'𬺰');
+INSERT INTO ok SELECT count(*)=2 AND min(rowid)=2 AND max(rowid)=3 FROM words WHERE words MATCH '"𬺰"';
+INSERT INTO ok SELECT count(*)=1 AND min(rowid)=2 FROM words WHERE words MATCH '"apple" AND "𬺰"';
+INSERT INTO ok SELECT count(*)=1 AND min(rowid)=2 FROM words WHERE words MATCH '"𬺰" AND "apple"';
+DELETE FROM words;
+INSERT INTO words(rowid,body) VALUES(1,'apple'),(2,'apple ᦰ'),(3,'ᦰ');
+INSERT INTO ok SELECT count(*)=0 FROM words WHERE words MATCH '"ᦰ"';
+INSERT INTO ok SELECT count(*)=0 FROM words WHERE words MATCH '"apple" AND "ᦰ"';
+INSERT INTO ok SELECT count(*)=0 FROM words WHERE words MATCH '"ᦰ" AND "apple"';
+DELETE FROM words;
+INSERT INTO words(rowid,body) VALUES(1,'apple'),(2,'apple !'),(3,'!');
+INSERT INTO ok SELECT count(*)=0 FROM words WHERE words MATCH '"!"';
+INSERT INTO ok SELECT count(*)=0 FROM words WHERE words MATCH '"apple" AND "!"';
+INSERT INTO ok SELECT count(*)=0 FROM words WHERE words MATCH '"!" AND "apple"';
 INSERT INTO ok VALUES(sqlite_compileoption_used('ENABLE_FTS5'));
 CREATE VIRTUAL TABLE docs USING fts5(body, tokenize='trigram');
 INSERT INTO docs(rowid,body) VALUES(1,'本棚で日本語検索を試す'), (2,'検索結果一覧'), (3,'入力と編集');

@@ -776,3 +776,39 @@ test_busy_writer_is_reported_and_recovers :: proc(t: ^testing.T) {
 	expect_ids(t, a, q_of("w", .Message, "recovered"), "x")
 	expect_ids(t, a, q_of("w", .Message, "blocked"), "")
 }
+
+@(test)
+test_strict_unicode_and_tokenless_operands :: proc(t: ^testing.T) {
+	cases := []struct { operand: string, stage: Stage }{
+		{"𬺰", .Strict}, {"日本語", .Strict}, {"ᦰ", .Substring}, {"!", .Substring},
+	}
+	for c in cases {
+		ix := open_ok(t)
+		put(t, ix, mk("w", .Document, "apple", 0, "apple"))
+		put(t, ix, mk("w", .Document, "operand", 0, c.operand))
+		whole := fmt.tprintf("apple %s", c.operand)
+		put(t, ix, mk("w", .Document, "both", 0, whole))
+		put(t, ix, mk("w", .Document, "separated", 0, fmt.tprintf("apple extra %s", c.operand)))
+		hits, err := query(ix, q_of("w", .Document, whole))
+		testing.expect_value(t, err, Error.None)
+		if c.stage == .Strict {
+			testing.expect_value(t, len(hits), 2)
+		} else {
+			testing.expect_value(t, len(hits), 1)
+		}
+		both_count, separated_count := 0, 0
+		for h in hits {
+			if h.record.key.id == "both" { both_count += 1 }
+			if h.record.key.id == "separated" { separated_count += 1 }
+			testing.expect(t, h.record.key.id == "both" || (c.stage == .Strict && h.record.key.id == "separated"))
+			testing.expect_value(t, h.stage, c.stage)
+			testing.expect_value(t, h.coverage, 1.0)
+		}
+		testing.expect_value(t, both_count, 1)
+		if c.stage == .Strict {
+			testing.expect_value(t, separated_count, 1)
+		}
+		free_hits(hits)
+		testing.expect_value(t, close(ix), Error.None)
+	}
+}
