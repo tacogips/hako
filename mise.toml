@@ -64,10 +64,11 @@ run = [
 ]
 
 [tasks."test:consumer"]
-depends = ["builds:prepare", "build:sqlite"]
+depends = ["builds:prepare", "build:sqlite", "build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-work=$(mktemp -d .raven/consumer.XXXXXXXX)
+work="$RAVEN_RUN_DIR"
 odin build tests/consumer -collection:hako=. -vet -out:"$work/consumer"
 python scripts/audit.py "$work/consumer"
 "$work/consumer" "$work/index.db"
@@ -77,10 +78,11 @@ done
 '''
 
 [tasks."test:search"]
-depends = ["builds:prepare", "build:sqlite"]
+depends = ["builds:prepare", "build:sqlite", "build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-work=$(mktemp -d .raven/search-tests.XXXXXXXX)
+work="$RAVEN_RUN_DIR"
 odin test search -vet -out:"$work/search-tests"
 '''
 
