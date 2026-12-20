@@ -10,6 +10,20 @@ import sqlite
 
 
 class BuildLock(unittest.TestCase):
+    def test_build_scratch_is_private_and_scoped(self):
+        names = ("TMPDIR", "TMP", "TEMP")
+        with patch.dict(os.environ, {key: "/missing" for key in names}):
+            with tempfile.TemporaryDirectory(dir=sqlite.out, prefix="run with spaces ") as tmp:
+                build = Path(tmp).resolve()
+                env = sqlite.build_environment(build)
+                scratch = Path(env["TMPDIR"])
+                self.assertTrue(scratch.is_dir())
+                self.assertEqual(scratch.parent, build)
+                for name in names:
+                    self.assertEqual(env[name], str(scratch))
+                    self.assertEqual(os.environ[name], "/missing")
+            self.assertFalse(scratch.exists())
+
     def test_warm_cache_does_not_require_write_access(self):
         with tempfile.TemporaryDirectory(dir=sqlite.out) as tmp:
             dest = Path(tmp)

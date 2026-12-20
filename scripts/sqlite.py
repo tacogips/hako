@@ -40,6 +40,14 @@ def main():
         build_or_reuse()
 
 
+def build_environment(build):
+    # Jim Tcl falls back to /tmp when its inherited TMPDIR is inaccessible.
+    # Keep compiler scratch outside the source export and under our lock.
+    scratch = build / "scratch"
+    scratch.mkdir(mode=0o700)
+    return dict(os.environ, TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch))
+
+
 def build_or_reuse():
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=src, text=True).strip()
     if revision != pin:
@@ -54,13 +62,14 @@ def build_or_reuse():
             return
 
     with tempfile.TemporaryDirectory(dir=out) as temp:
-        build = Path(temp)
+        build = Path(temp).resolve()
+        env = build_environment(build)
         # Export just the committed tree. The upstream checkout stays untouched.
         with (build / "source.tar").open("wb") as f:
             subprocess.run(["git", "archive", "--prefix=upstream/", revision],
-                           cwd=src, stdout=f, check=True)
+                           cwd=src, stdout=f, check=True, env=env)
         def run(*args):
-            subprocess.run(args, cwd=build, check=True)
+            subprocess.run(args, cwd=build, check=True, env=env)
         run("tar", "-xf", "source.tar")
         # Autosetup canonicalizes both directories, including symlinked SSD
         # paths. Give the exported recipe relative names for the fixed layout.
