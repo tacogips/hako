@@ -40,7 +40,8 @@ def main():
         parser.error("expected an attribute name")
     attributes = ["-custom-attribute:" + ",".join(args.attribute)] if args.attribute else []
     active = root / ".raven"
-    candidates = (root / "vendor/raven/cli/build_paths.py", root / "cli/build_paths.py")
+    resolver_path = Path("cli/build_paths.py")
+    candidates = (root / "vendor/raven" / resolver_path, root / resolver_path)
     metadata = root / ".gitmodules"
     declared_resolvers = []
     if metadata.is_file():
@@ -54,7 +55,7 @@ def main():
                     continue
                 key, separator, value = item.partition(b"\n")
                 key = os.fsdecode(key)
-                if key.startswith("submodule.") and "." in key[10:]:
+                if key.startswith("submodule.") and "." in key.removeprefix("submodule."):
                     section, field = key.rsplit(".", 1)
                     if field in ("path", "url"):
                         sections.setdefault(section, {})[field] = os.fsdecode(value) if separator else ""
@@ -64,10 +65,10 @@ def main():
                 repository = url.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
                 if (path == "vendor/raven" or section == "submodule.raven"
                         or repository in ("raven", "raven.git")):
-                    if not path or not (root / path / "cli/build_paths.py").is_file():
+                    if not path or not (root / path / resolver_path).is_file():
                         print(f"Raven submodule is not initialized; initialize {path or section} before continuing", file=sys.stderr)
                         return 1
-                    declared_resolvers.append(root / path / "cli/build_paths.py")
+                    declared_resolvers.append(root / path / resolver_path)
         except (OSError, subprocess.CalledProcessError, ValueError) as error:
             print(f"Cannot read submodule declarations: {error}", file=sys.stderr)
             return 1

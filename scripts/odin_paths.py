@@ -40,7 +40,7 @@ def main(argv):
         return 2
     package = Path(__file__).resolve().parents[1]
     try:
-        path = logical_build_dir(package) if argv else build_dir(package)
+        path = logical_build_dir(package) if argv == ["--logical"] else build_dir(package)
     except OSError as error:
         print(f"odin_paths.py: {error}", file=sys.stderr)
         return 1
