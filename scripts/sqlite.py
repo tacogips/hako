@@ -11,6 +11,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 src = root / "vendor/sqlite"
 out = root / ".raven"
+resolver = root / "vendor/raven/cli/build_paths.py"
 archive = out / "libhako_sqlite.a"
 amalgamation = out / "amalgamation"
 files = (amalgamation / "sqlite3.c", amalgamation / "sqlite3.h", archive)
@@ -31,7 +32,7 @@ def prepare_output():
     # Raven's pinned resolver owns .raven and _apalache-out placement. Run it
     # before any output exists so direct callers honor the configured root.
     # It fails closed on conflicts and reuses a valid warm link untouched.
-    subprocess.run([sys.executable, "-IB", str(root / "vendor/raven/cli/build_paths.py"),
+    subprocess.run([sys.executable, "-IB", str(resolver),
                     "--project", str(root)], check=True)
 
 

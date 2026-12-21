@@ -73,13 +73,10 @@ class DirectEntry(unittest.TestCase):
         self.run_script()
         local = self.checkout / ".raven"
         target = local.resolve()
-        before = (snapshot(target), os.lstat(local).st_ino, os.lstat(local).st_mtime_ns,
-                  os.lstat(target).st_mtime_ns)
+        before = (snapshot(target), os.lstat(local).st_ino, os.lstat(local).st_mtime_ns)
         self.run_script()
-        after = (snapshot(target), os.lstat(local).st_ino, os.lstat(local).st_mtime_ns,
-                 os.lstat(target).st_mtime_ns)
-        self.assertEqual(before[:3], after[:3])
-        self.assertEqual(before[0], after[0])
+        after = (snapshot(target), os.lstat(local).st_ino, os.lstat(local).st_mtime_ns)
+        self.assertEqual(before, after)
 
     def test_real_directory_conflict_is_untouched(self):
         real = self.checkout / ".raven"
@@ -116,8 +113,14 @@ class DirectEntry(unittest.TestCase):
         self.assert_untouched_elsewhere()
 
     def test_import_creates_no_output(self):
-        code = ("import importlib.util as u,sys;"
-                "s=u.spec_from_file_location('m',sys.argv[1]);m=u.module_from_spec(s);s.loader.exec_module(m)")
+        code = """
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("sqlite_under_test", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+"""
         before = snapshot(self.checkout)
         result = subprocess.run([sys.executable, "-B", "-c", code, str(self.checkout / "scripts/sqlite.py")],
                                 cwd=self.cwd, env=self.env, capture_output=True, text=True)
