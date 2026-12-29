@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
-RESOLVER = "vendor/raven/cli/build_paths.py"
+BOOTSTRAP = "scripts/build_raven.py"
 
 
 def snapshot(path):
@@ -26,10 +26,13 @@ class DirectEntry(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name).resolve()
         self.checkout = base / "check out"
-        for rel in ("scripts/sqlite.py", RESOLVER):
+        for rel in ("scripts/sqlite.py", "scripts/odin_paths.py", BOOTSTRAP):
             dest = self.checkout / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO / rel, dest)
+        vendor = self.checkout / "vendor"
+        vendor.mkdir()
+        (vendor / "raven").symlink_to(REPO / "vendor/raven", target_is_directory=True)
         self.home = base / "home"
         self.cwd = base / "elsewhere"
         self.root = base / "external root"
@@ -40,7 +43,8 @@ class DirectEntry(unittest.TestCase):
         self.env = {"PATH": os.environ["PATH"], "HOME": str(self.home),
                     "XDG_CONFIG_HOME": str(self.home / "config"),
                     "TMPDIR": str(scratch), "TMP": str(scratch), "TEMP": str(scratch),
-                    "RAVEN_BUILD_ROOT": str(self.root)}
+                    "RAVEN_BUILD_ROOT": str(self.root),
+                    "ODIN_BUILD_ROOT": str(base / "odin builds")}
 
     def run_script(self, name="scripts/sqlite.py"):
         return subprocess.run([sys.executable, "-B", str(self.checkout / name)], cwd=self.cwd,
@@ -48,8 +52,8 @@ class DirectEntry(unittest.TestCase):
 
     def expected(self):
         out = subprocess.check_output(
-            [sys.executable, "-IB", str(self.checkout / RESOLVER), "--project", str(self.checkout),
-             "--print-path"], env=self.env, text=True, cwd=self.cwd)
+            [REPO / ".raven/raven", "builds", "path", "--project", self.checkout],
+            env=self.env, text=True, cwd=self.cwd)
         return Path(out.strip())
 
     def assert_untouched_elsewhere(self):
@@ -130,7 +134,7 @@ spec.loader.exec_module(module)
         self.assert_untouched_elsewhere()
 
     def test_unavailable_resolver_fails_closed(self):
-        (self.checkout / RESOLVER).unlink()
+        (self.checkout / BOOTSTRAP).unlink()
         result = self.run_script()
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(os.path.lexists(self.checkout / ".raven"))

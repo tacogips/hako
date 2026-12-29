@@ -247,7 +247,7 @@ owns the full suite. Keep each complete log and final exit status under
 .raven using unique paths. An interrupted or incomplete log is inconclusive.
 
 ```sh
-mise run build:raven build:sqlite
+mise run build:sqlite
 odin test search -vet -out:.raven/search-tests
 .raven/raven lean prove search/Query.lean
 .raven/raven quint check search/index.qnt

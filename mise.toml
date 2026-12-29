@@ -1,7 +1,6 @@
 [tools]
 python = "3.13.18"
 odin = "dev-2026-12"
-java = "temurin-21.0.13.1+2.0.LTS"
 
 [tools."github:quint-co/quint"]
 version = "0.35.0"
@@ -28,15 +27,11 @@ linux-arm64 = { asset_pattern = "lean-*-linux_aarch64.tar.zst" }
 windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
 
 [tasks."build:raven"]
-depends = ["builds:prepare"]
-run = [
-  "odin build vendor/raven/cli -out:.raven/raven",
-  ".raven/raven self-link .raven",
-]
+run = "python -B scripts/build_raven.py"
 
 [tasks."build:sqlite"]
-depends = ["builds:prepare"]
-run = "python scripts/sqlite.py"
+depends = ["build:raven"]
+run = "python -B scripts/sqlite.py --raven .raven/raven"
 
 [tasks."test:public"]
 description = "Run SQLite, linkage, embedding, consumer and search checks with public dependencies"
@@ -46,7 +41,7 @@ depends = ["test:sqlite", "test:embedded", "test:consumer", "test:search"]
 depends = ["verify:packages", "test:public", "test:lean", "test:quint"]
 
 [tasks."test:sqlite"]
-depends = ["builds:prepare", "build:sqlite"]
+depends = ["build:sqlite"]
 run = [
   "python -B scripts/test_sqlite_lock.py",
   "python -B scripts/test_sqlite_entry.py",
@@ -56,7 +51,7 @@ run = [
 ]
 
 [tasks."test:embedded"]
-depends = ["builds:prepare", "build:sqlite"]
+depends = ["build:sqlite"]
 run = [
   "odin build examples/embedded -collection:hako=. -vet -out:.raven/embedded",
   ".raven/embedded",
@@ -64,7 +59,7 @@ run = [
 ]
 
 [tasks."test:consumer"]
-depends = ["builds:prepare", "build:sqlite", "build:raven"]
+depends = ["build:sqlite"]
 shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
@@ -78,7 +73,7 @@ done
 '''
 
 [tasks."test:search"]
-depends = ["builds:prepare", "build:sqlite", "build:raven"]
+depends = ["build:sqlite"]
 shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
@@ -91,7 +86,7 @@ depends = ["build:raven"]
 run = ".raven/raven lean prove search/Query.lean"
 
 [tasks."test:quint"]
-depends = ["build:raven", "build:sqlite"]
+depends = ["build:sqlite"]
 run = [
   ".raven/raven quint check search/index.qnt",
   "odin build search/replay -vet -vet-packages:main,search -out:.raven/hako-regression",
@@ -100,7 +95,7 @@ run = [
 ]
 
 [tasks."verify:packages"]
-depends = ["builds:prepare", "build:sqlite"]
+depends = ["build:sqlite"]
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
@@ -109,7 +104,8 @@ python "$deps" search/replay --require search --forbid-tests-under search
 '''
 
 [tasks."builds:prepare"]
-run = "python -B vendor/raven/cli/build_paths.py --project ."
+depends = ["build:raven"]
+run = ".raven/raven builds prepare"
 
 [tasks."builds:migrate"]
-run = "python -B vendor/raven/cli/build_paths.py --project . --migrate"
+run = "python -B scripts/build_raven.py migrate"

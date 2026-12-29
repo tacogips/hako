@@ -6,19 +6,21 @@ The current build target is macOS with Odin dev-2026-12.
 
 ## Embed in an Odin application
 
-Install Python 3.13, Git, make and the Xcode Command Line Tools. Add Hako
-and initialize its pinned SQLite source from your application root.
+Install Odin dev-2026-12, Python 3.13, Git, make and the Xcode Command Line
+Tools. Add Hako and initialize its pinned dependencies from your application
+root.
 
 ```sh
 git submodule add https://github.com/tacogips/hako.git vendor/hako
 git -C vendor/hako submodule update --init --depth 1 vendor/sqlite vendor/raven
-python3 vendor/hako/scripts/sqlite.py
-python3 -IB vendor/hako/vendor/raven/cli/build_paths.py --project .
+python3 -B vendor/hako/scripts/build_raven.py
+python3 -B vendor/hako/scripts/sqlite.py --raven vendor/hako/.raven/raven
+vendor/hako/.raven/raven builds prepare --project .
 odin build vendor/hako/examples/embedded -collection:hako=vendor/hako -out:.raven/embedded
 .raven/embedded
 ```
 
-Raven's pinned resolver is required even for native builds. It prepares each
+Raven's pinned CLI is required even for native builds. It prepares each
 project's `.raven` output, so Odin never creates it. Use `import "hako:search"` with the same collection flag in your app.
 The [example](examples/embedded/main.odin) indexes the same document in
 two scopes and searches just one. Set a positive limit. Free query results
@@ -85,3 +87,12 @@ with the same ID in another scope or kind stay unchanged.
 The [Quint model](search/index.qnt) checks that postings and stored records
 agree after writes. Raven replays 100 sampled histories of up to 60 steps
 against fresh in-memory Hako indexes, checking scoped queries after each step.
+The finite model has over 7.7 billion reachable configurations of stored rows
+alone. The regular test task uses the Rust simulator and replay. Run the
+exhaustive check separately with a ready Veil installation.
+
+```sh
+mise run build:raven
+mise exec -- .raven/raven veil install --check
+mise exec -- .raven/raven quint verify search/index.qnt --invariant safe
+```
