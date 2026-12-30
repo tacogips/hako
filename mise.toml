@@ -1,7 +1,6 @@
 [tools]
 python = "3.13.18"
 odin = "dev-2026-12"
-java = "temurin-21.0.13.1+2.0.LTS"
 
 [tools."github:quint-co/quint"]
 version = "0.35.0"
@@ -28,49 +27,75 @@ linux-arm64 = { asset_pattern = "lean-*-linux_aarch64.tar.zst" }
 windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
 
 [tasks."build:raven"]
-depends = ["builds:prepare"]
-run = [
-  "odin build vendor/raven/cli -out:.raven/raven",
-  ".raven/raven self-link .raven",
-]
+description = "Build the pinned Raven to the ignored bin/raven"
+run = ["mkdir -p bin", "odin build vendor/raven/cli -o:none -out:bin/raven"]
 
 [tasks."build:sqlite"]
-depends = ["builds:prepare"]
-run = "python scripts/sqlite.py"
+description = "Build the pinned SQLite archive to the ignored lib/"
+run = "python -B scripts/sqlite.py"
+
+[tasks."builds:prepare"]
+depends = ["build:raven"]
+description = "Create the output directory that Raven names and print it"
+run = "bin/raven home --create"
+
+[tasks."builds:migrate"]
+depends = ["build:raven"]
+description = "Move the output of an older checkout and remove its links, while idle"
+run = ["bin/raven builds migrate", "bin/raven builds unlink"]
 
 [tasks."test:public"]
 description = "Run SQLite, linkage, embedding, consumer and search checks with public dependencies"
 depends = ["test:sqlite", "test:embedded", "test:consumer", "test:search"]
 
 [tasks.test]
-depends = ["verify:packages", "test:public", "test:lean", "test:quint"]
+depends = ["verify:packages", "test:public", "verify:formal", "test:lean", "test:quint"]
+
+[tasks."verify:formal"]
+depends = ["build:raven", "build:sqlite"]
+description = "Prove, simulate and replay everything raven verify --list names"
+run = "bin/raven verify --jobs 2"
+
+[tasks."test:lean"]
+depends = ["verify:formal"]
+description = "Covered by verify:formal"
+
+[tasks."test:quint"]
+depends = ["verify:formal"]
+description = "Covered by verify:formal"
 
 [tasks."test:sqlite"]
-depends = ["builds:prepare", "build:sqlite"]
-run = [
-  "python -B scripts/test_sqlite_lock.py",
-  "python -B scripts/test_sqlite_entry.py",
-  "odin build tests/sqlite -vet -out:.raven/sqlite-check",
-  ".raven/sqlite-check",
-  "python scripts/audit.py .raven/sqlite-check",
-]
-
-[tasks."test:embedded"]
-depends = ["builds:prepare", "build:sqlite"]
-run = [
-  "odin build examples/embedded -collection:hako=. -vet -out:.raven/embedded",
-  ".raven/embedded",
-  "python scripts/audit.py .raven/embedded",
-]
-
-[tasks."test:consumer"]
-depends = ["builds:prepare", "build:sqlite", "build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+depends = ["build:sqlite", "build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 work="$RAVEN_RUN_DIR"
-odin build tests/consumer -collection:hako=. -vet -out:"$work/consumer"
-python scripts/audit.py "$work/consumer"
+python -B scripts/test_sqlite_lock.py
+python -B scripts/test_sqlite_entry.py
+odin build tests/sqlite -o:none -vet -out:"$work/sqlite-check"
+"$work/sqlite-check"
+python -B scripts/audit.py "$work/sqlite-check"
+'''
+
+[tasks."test:embedded"]
+depends = ["build:sqlite", "build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
+run = '''
+set -eu
+work="$RAVEN_RUN_DIR"
+odin build examples/embedded -o:none -collection:hako=. -vet -out:"$work/embedded"
+"$work/embedded"
+python -B scripts/audit.py "$work/embedded"
+'''
+
+[tasks."test:consumer"]
+depends = ["build:sqlite", "build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
+run = '''
+set -eu
+work="$RAVEN_RUN_DIR"
+odin build tests/consumer -o:none -collection:hako=. -vet -out:"$work/consumer"
+python -B scripts/audit.py "$work/consumer"
 "$work/consumer" "$work/index.db"
 for action in seed replace rebuild reject delete reopen; do
   "$work/consumer" "$work/日本語 検索.db" "$action"
@@ -78,38 +103,19 @@ done
 '''
 
 [tasks."test:search"]
-depends = ["builds:prepare", "build:sqlite", "build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+depends = ["build:sqlite", "build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 work="$RAVEN_RUN_DIR"
-odin test search -vet -out:"$work/search-tests"
+odin test search -o:none -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/search-tests"
 '''
 
-[tasks."test:lean"]
-depends = ["build:raven"]
-run = ".raven/raven lean prove search/Query.lean"
-
-[tasks."test:quint"]
-depends = ["build:raven", "build:sqlite"]
-run = [
-  ".raven/raven quint check search/index.qnt",
-  "odin build search/replay -vet -vet-packages:main,search -out:.raven/hako-regression",
-  ".raven/hako-regression tests/regression/hit-id.itf.json",
-  "RAVEN_RUNNER=search/replay .raven/raven quint test search/index.qnt safe 100 60 12345",
-]
-
 [tasks."verify:packages"]
-depends = ["builds:prepare", "build:sqlite"]
+depends = ["build:sqlite", "build:raven"]
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
-python "$deps" tests/consumer --collection hako=. --require search --forbid search/replay --forbid-tests-under search
-python "$deps" search/replay --require search --forbid-tests-under search
+python -B "$deps" tests/consumer --collection hako=. --require search --forbid search/replay --forbid-tests-under search
+python -B "$deps" search/replay --require search --forbid-tests-under search
 '''
-
-[tasks."builds:prepare"]
-run = "python -B vendor/raven/cli/build_paths.py --project ."
-
-[tasks."builds:migrate"]
-run = "python -B vendor/raven/cli/build_paths.py --project . --migrate"

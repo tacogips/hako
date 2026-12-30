@@ -3,94 +3,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
-
-
-RESOLVER_REL = Path("cli/build_paths.py")
-
-
-class _ResolverFailed(Exception):
-    def __init__(self, returncode):
-        super().__init__(returncode)
-        self.returncode = returncode
-
-
-def _declared_raven_dirs(root):
-    """Yield (section, path) for each .gitmodules entry that names Raven."""
-    metadata = root / ".gitmodules"
-    if not metadata.is_file():
-        return
-    try:
-        result = subprocess.run(
-            ["git", "config", "--null", "--file", str(metadata), "--list"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
-    except (OSError, subprocess.CalledProcessError) as error:
-        raise RuntimeError(f"Cannot read submodule declarations: {error}") from error
-    prefix = "submodule."
-    sections = {}
-    for item in result.stdout.split(b"\0"):
-        if not item:
-            continue
-        key, separator, value = item.partition(b"\n")
-        key = os.fsdecode(key)
-        if key.startswith(prefix) and "." in key[len(prefix):]:
-            section, field = key.rsplit(".", 1)
-            if field in ("path", "url"):
-                sections.setdefault(section, {})[field] = os.fsdecode(value) if separator else ""
-    for section, values in sections.items():
-        path = values.get("path", "")
-        url = values.get("url", "").rstrip("/")
-        repository = url.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
-        if (path == "vendor/raven" or section == "submodule.raven"
-                or repository in ("raven", "raven.git")):
-            yield section, path
-
-
-def _find_raven_resolver(root):
-    """Return the Raven path resolver for root, or None when Raven is absent."""
-    declared = []
-    for section, path in _declared_raven_dirs(root):
-        candidate = root / path / RESOLVER_REL
-        if not path or not candidate.is_file():
-            raise RuntimeError(
-                f"Raven submodule is not initialized; initialize {path or section} before continuing")
-        declared.append(candidate)
-    candidates = (root / "vendor/raven" / RESOLVER_REL, *declared, root / RESOLVER_REL)
-    return next((p for p in candidates if p.is_file()), None)
-
-
-def _links_to(active, expected):
-    """True when active is a symlink to a directory that resolves to expected."""
-    return active.is_symlink() and active.is_dir() and active.resolve(strict=True) == expected
-
-
-def _prepare_raven_home(root, active, resolver):
-    """Run the resolver and return the verified Raven home; fail closed on mismatch."""
-    command = [sys.executable, "-I", "-B", str(resolver), "--project", str(root)]
-
-    def query(flag):
-        result = subprocess.run([*command, flag], stdout=subprocess.PIPE)
-        if result.returncode:
-            raise RuntimeError("Raven path lookup failed")
-        value = os.fsdecode(result.stdout.removesuffix(b"\n"))
-        if not value or not Path(value).is_absolute():
-            raise RuntimeError("Raven returned an invalid absolute path")
-        return Path(value)
-
-    expected = query("--print-path")
-    if expected.is_symlink():
-        raise RuntimeError("configured Raven destination is a symlink")
-    if os.path.lexists(active) and not _links_to(active, expected):
-        raise RuntimeError("active Raven home does not match configured placement")
-    result = subprocess.run(command)
-    if result.returncode:
-        raise _ResolverFailed(result.returncode)
-    work = query("--print-home")
-    if expected.is_symlink() or work != expected or not _links_to(active, expected):
-        raise RuntimeError("prepared Raven home does not match configured placement")
-    return work
 
 
 def main():
@@ -124,30 +40,65 @@ def main():
     if any(not name.isidentifier() for name in args.attribute):
         parser.error("expected an attribute name")
     attributes = ["-custom-attribute:" + ",".join(args.attribute)] if args.attribute else []
-    active = root / ".raven"
-    try:
-        resolver = _find_raven_resolver(root)
-    except (OSError, subprocess.CalledProcessError, ValueError, RuntimeError) as error:
-        print(error, file=sys.stderr)
-        return 1
-    if resolver:
+    sources = (root / "vendor/raven/cli/main.odin", root / "cli/main.odin")
+    metadata = root / ".gitmodules"
+    declared = False
+    if metadata.is_file():
         try:
-            work = _prepare_raven_home(root, active, resolver)
-        except _ResolverFailed as failure:
-            return failure.returncode
+            result = subprocess.run(
+                ["git", "config", "--null", "--file", str(metadata), "--list"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            sections = {}
+            for item in result.stdout.split(b"\0"):
+                if not item:
+                    continue
+                key, separator, value = item.partition(b"\n")
+                key = os.fsdecode(key)
+                if key.startswith("submodule.") and "." in key[10:]:
+                    section, field = key.rsplit(".", 1)
+                    if field in ("path", "url"):
+                        sections.setdefault(section, {})[field] = os.fsdecode(value) if separator else ""
+            for section, values in sections.items():
+                path = values.get("path", "")
+                url = values.get("url", "").rstrip("/")
+                repository = url.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+                if (path == "vendor/raven" or section == "submodule.raven"
+                        or repository in ("raven", "raven.git")):
+                    if not path or not (root / path / "cli/main.odin").is_file():
+                        print(f"Raven submodule is not initialized; initialize {path or section} before continuing", file=sys.stderr)
+                        return 1
+                    declared = True
+        except (OSError, subprocess.CalledProcessError, ValueError) as error:
+            print(f"Cannot read submodule declarations: {error}", file=sys.stderr)
+            return 1
+    command = next((str(p) for p in (root / "bin/raven", root / ".raven/raven")
+                    if p.is_file() and os.access(p, os.X_OK)), None) or shutil.which("raven")
+    if command is None and (declared or any(p.is_file() for p in sources)):
+        print("Raven command not found; build or install raven before continuing", file=sys.stderr)
+        return 1
+    if command:
+        command = os.path.abspath(command)
+
+        def query(*verb):
+            result = subprocess.run([command, *verb, "--project", str(root)], stdout=subprocess.PIPE)
+            if result.returncode:
+                raise RuntimeError("Raven path lookup failed")
+            value = os.fsdecode(result.stdout.removesuffix(b"\n"))
+            if not value or not Path(value).is_absolute():
+                raise RuntimeError("Raven returned an invalid absolute path")
+            return Path(value)
+
+        try:
+            work = query("home", "--create")
         except (OSError, RuntimeError) as error:
             print(f"Invalid Raven home: {error}", file=sys.stderr)
             return 1
     else:
-        work = active
-        if os.path.lexists(work) and (work.is_symlink() or not work.is_dir()):
-            print("Invalid local Raven scratch directory", file=sys.stderr)
-            return 1
-        work.mkdir(exist_ok=True)
+        work = None
     with tempfile.TemporaryDirectory(dir=work, prefix="deps.") as tmp:
         report = Path(tmp) / "files.json"
         status = subprocess.run([
-            "odin", "build", str(entry), *collections, *attributes,
+            "odin", "build", str(entry), "-o:none", *collections, *attributes,
             "-build-mode:obj", "-no-entry-point",
             f"-out:{tmp}/entry.o", "-export-dependencies:json",
             f"-export-dependencies-file:{report}",

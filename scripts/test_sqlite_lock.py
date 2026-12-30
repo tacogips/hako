@@ -9,10 +9,13 @@ from unittest.mock import patch
 
 import sqlite
 
+# Set by `raven builds run`. There is no other place for scratch.
+SCRATCH = os.environ["RAVEN_RUN_DIR"]
+
 
 class BuildLock(unittest.TestCase):
     def test_digest_includes_all_chunks_and_tail(self):
-        with tempfile.TemporaryDirectory(dir=sqlite.out) as tmp:
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
             sample = Path(tmp) / "input"
             for data in (b"", bytes(range(256)) * 2048 + b"tail"):
                 sample.write_bytes(data)
@@ -21,7 +24,7 @@ class BuildLock(unittest.TestCase):
     def test_build_scratch_is_private_and_scoped(self):
         names = ("TMPDIR", "TMP", "TEMP")
         with patch.dict(os.environ, {key: "/missing" for key in names}):
-            with tempfile.TemporaryDirectory(dir=sqlite.out, prefix="run with spaces ") as tmp:
+            with tempfile.TemporaryDirectory(dir=SCRATCH, prefix="run with spaces ") as tmp:
                 build = Path(tmp).resolve()
                 env = sqlite.build_environment(build)
                 scratch = Path(env["TMPDIR"])
@@ -33,7 +36,7 @@ class BuildLock(unittest.TestCase):
             self.assertFalse(scratch.exists())
 
     def test_warm_cache_does_not_require_write_access(self):
-        with tempfile.TemporaryDirectory(dir=sqlite.out) as tmp:
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
             dest = Path(tmp)
             with patch.object(sqlite, "out", dest), patch.object(sqlite, "build_or_reuse") as check:
                 sqlite.build_locked()
@@ -52,7 +55,7 @@ class BuildLock(unittest.TestCase):
 
     def test_lock_covers_cache_check_and_releases_after_failure(self):
         # A second open file description represents a competing builder.
-        with tempfile.TemporaryDirectory(dir=sqlite.out) as tmp:
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
             dest = Path(tmp)
             with (dest / "sqlite-build.lock").open("a+b") as other:
                 def probe():

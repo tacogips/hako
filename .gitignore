@@ -1,5 +1,5 @@
-/.raven
-/_apalache-out
+/bin/
+/lib/
 /.riela/
 .DS_Store
 

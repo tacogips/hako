@@ -11,15 +11,18 @@ and initialize its pinned SQLite source from your application root.
 
 ```sh
 git submodule add https://github.com/tacogips/hako.git vendor/hako
-git -C vendor/hako submodule update --init --depth 1 vendor/sqlite vendor/raven
+git -C vendor/hako submodule update --init --depth 1 vendor/sqlite
 python3 vendor/hako/scripts/sqlite.py
-python3 -IB vendor/hako/vendor/raven/cli/build_paths.py --project .
-odin build vendor/hako/examples/embedded -collection:hako=vendor/hako -out:.raven/embedded
-.raven/embedded
+(
+  set -e
+  work="$(mktemp -d)"
+  trap 'rm -rf -- "$work"' EXIT
+  odin build vendor/hako/examples/embedded -collection:hako=vendor/hako -o:none -out:"$work/embedded"
+  "$work/embedded"
+)
 ```
 
-Raven's pinned resolver is required even for native builds. It prepares each
-project's `.raven` output, so Odin never creates it. Use `import "hako:search"` with the same collection flag in your app.
+Use `import "hako:search"` with the same collection flag in your app.
 The [example](examples/embedded/main.odin) indexes the same document in
 two scopes and searches just one. Set a positive limit. Free query results
 with `search.free_hits` and close the index after use.
@@ -28,9 +31,9 @@ with `search.free_hits` and close the index after use.
 
 The build works offline once dependencies and tools are installed. It
 generates the SQLite [amalgamation](https://sqlite.org/amalgamation.html)
-and compiles a static library under `.raven`. See `.raven/sqlite-build.json`
-for source revision, flags, compiler and SHA-256 hashes. Concurrent builds
-sharing a Raven home use one advisory lock from cache validation through
+and compiles a static library under `lib/`. See `lib/sqlite-build.json` for
+the source revision, flags, compiler and SHA-256 hashes. Concurrent builds
+of the same checkout use one advisory lock from cache validation through
 publication. A waiting builder checks all three artifact hashes after acquiring
 the lock. The builder uses
 relative paths in a disposable export of the pinned SQLite tree so volumes
@@ -38,21 +41,19 @@ with spaces work. Only the generation scripts in the export are adjusted. See al
 [embedded dependencies](THIRD_PARTY.md) and [API contract](search/design.md).
 
 A recursive clone fetches SQLite and the public Raven verification tools.
-Run the native tests, embedding examples and linkage checks first.
+The full test task builds `bin/raven` and `lib/` before running the checks.
 
 ```sh
 git clone --recurse-submodules https://github.com/tacogips/hako.git
 cd hako
-mise run test:public
-```
-
-Run the full suite for Lean proofs and Quint replays. Older clones that
-skipped Raven can fetch it with the explicit checkout command below.
-
-```sh
-git submodule update --init --checkout vendor/raven
 mise run test
+mise exec -- bin/raven verify --list
 ```
+
+Use `mise run test:public` for the native tests, embedding examples and linkage
+checks, or `mise run verify:formal` for proofs, simulation and replay. In an
+idle older checkout, run `mise run builds:migrate` once. It finishes with
+`raven builds unlink` to remove the old `.raven` link.
 
 ## Search behavior
 
@@ -83,5 +84,6 @@ reopening. The test checks UTF-8 highlight offsets and verifies that records
 with the same ID in another scope or kind stay unchanged.
 
 The [Quint model](search/index.qnt) checks that postings and stored records
-agree after writes. Raven replays 100 sampled histories of up to 60 steps
-against fresh in-memory Hako indexes, checking scoped queries after each step.
+agree after writes. Raven simulates 1000 samples of up to 60 steps and
+replays 100 sampled histories against fresh in-memory Hako indexes, checking
+scoped queries after each step. It also replays the checked-in hit-ID trace.

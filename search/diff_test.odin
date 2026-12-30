@@ -7,7 +7,7 @@ package search
 // It models the documented contract with plain slices: ASCII tokens split on non-alphanumerics,
 // case-insensitive literal containment per field, and the stage order from design.md.
 // Shared helpers (mk, open_ok, put, expect_ids, q_of, fresh_dir) come from search_test.odin.
-// Fixtures live only in private directories under .raven.
+// Fixtures live only in the private directory of `raven builds run`.
 
 import "core:fmt"
 import "core:mem"
@@ -1154,7 +1154,7 @@ test_two_handles_see_committed_writes_only :: proc(t: ^testing.T) {
 test_close_leaves_no_sidecars_outside_owned_dir :: proc(t: ^testing.T) {
 	dir := fresh_dir("owned")
 	defer os.remove_all(dir)
-	testing.expect(t, strings.has_prefix(dir, ".raven/"), "fixtures live under .raven")
+	testing.expect(t, strings.has_prefix(dir, fmt.tprintf("%s/", run_dir())), "fixtures live in the run directory")
 	path := fmt.tprintf("%s/hako.db", dir)
 	ix, err := open_file(path)
 	testing.expect_value(t, err, Error.None)

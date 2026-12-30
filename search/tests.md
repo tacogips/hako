@@ -29,14 +29,14 @@ arena. Each failure must leave the handle usable and release owned memory.
 | Allocation | `test_allocator_failure_is_reported_not_swallowed` | Fails the n-th allocation for n below 400 and requires either complete results or an error with no results, no leak and no bad free. |
 | Integration | `test_bukko_session_over_file_with_reopen` | Knowledge, page and chat records in one file, with length-prefixed scopes, reopen, relaxed document search, numeric page order, a Japanese-only page found by token, trigram and short path, this-page chat filter, metadata preserved and not searched, and a partition refresh. |
 | Integration | `test_two_handles_see_committed_writes_only` | A second handle sees only committed state, and sees a rolled back delete as never having happened. |
-| Integration | `test_close_leaves_no_sidecars_outside_owned_dir` | Fixtures are under `.raven`, and no journal, WAL or shm file remains after close. |
+| Integration | `test_close_leaves_no_sidecars_outside_owned_dir` | Fixtures are in the private directory of `raven builds run`, and no journal, WAL or shm file remains after close. |
 | Spans | `test_spans_reassemble_valid_windows` | Every window is contiguous, alternates match and plain runs, is valid UTF-8 and reassembles to the field slice. Each match slice lowercases to the needle (including `NEEDLE`). |
 
 ## Round 2 regression tests (`search/repair_test.odin`)
 
 The [second review](review.md) records the results for the repair cases.
 Run `mise run test:search` for the package tests. Each file-backed test
-creates its own directory under `.raven` and removes only that directory.
+creates its own directory under `RAVEN_RUN_DIR` and removes only that directory.
 The repeated-name test checks that a second allocation preserves the first
 fixture and its marker.
 

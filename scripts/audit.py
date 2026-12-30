@@ -3,10 +3,13 @@ from pathlib import Path
 import subprocess
 import sys
 
+from sqlite import archive
+
+
 def output(*args):
     return subprocess.check_output(args, text=True)
 
-members = output("ar", "-t", ".raven/libhako_sqlite.a").splitlines()
+members = output("ar", "-t", str(archive)).splitlines()
 objects = [m for m in members if m not in ("__.SYMDEF", "__.SYMDEF SORTED")]
 if objects != ["sqlite3.o"]:
     raise SystemExit(f"Unexpected archive members: {members}")

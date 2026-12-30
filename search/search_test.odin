@@ -1,7 +1,7 @@
 #+test
 package search
 
-// Core offline tests. File fixtures live only in private directories under .raven.
+// Core offline tests. File fixtures live only in the private directory of `raven builds run`.
 
 import "core:fmt"
 import "core:os"
@@ -625,9 +625,19 @@ test_spans_overlap_touching_and_fields :: proc(t: ^testing.T) {
 
 // --- files -------------------------------------------------------------------------------
 
+// The private directory of `raven builds run`. Fixtures never fall back to another place.
+@(private)
+run_dir :: proc() -> string {
+	dir := os.get_env("RAVEN_RUN_DIR", context.temp_allocator)
+	if dir == "" {
+		panic("RAVEN_RUN_DIR is not set. Start the tests with: raven builds run -- odin test search ...")
+	}
+	return dir
+}
+
 @(private)
 fresh_dir :: proc(name: string) -> string {
-	dir, err := os.make_directory_temp(".raven", fmt.tprintf("search-%s-*", name), context.temp_allocator)
+	dir, err := os.make_directory_temp(run_dir(), fmt.tprintf("search-%s-*", name), context.temp_allocator)
 	if err != nil {
 		panic("cannot create private search fixture")
 	}

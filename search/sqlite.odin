@@ -10,7 +10,7 @@ import "core:c"
 import "core:mem"
 import "core:strings"
 
-foreign import sqlite "../.raven/libhako_sqlite.a"
+foreign import sqlite "../lib/libhako_sqlite.a"
 
 @(private)
 SQLITE_OK :: 0

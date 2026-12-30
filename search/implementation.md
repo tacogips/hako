@@ -14,13 +14,13 @@ the Lean model and replays sampled Quint histories against SQLite.
 
 | File | Role |
 |---|---|
-| `sqlite.odin` | `foreign import sqlite "../.raven/libhako_sqlite.a"`, checked wrappers (prepare, bind with explicit length and `SQLITE_TRANSIENT`, column copy, single finalize). |
+| `sqlite.odin` | `foreign import sqlite "../lib/libhako_sqlite.a"`, checked wrappers (prepare, bind with explicit length and `SQLITE_TRANSIENT`, column copy, single finalize). |
 | `types.odin` | Public types from the design. |
 | `text.odin` | UTF-8/NUL validation, one-to-one lowercase folding, term splitting, FTS5 phrase quoting, tie order. |
 | `index.odin` | Handles, file safety, schema, atomic upsert/remove/rebuild, `get`, ownership helpers. |
 | `search.odin` | Strict, relaxed and substring stages, merge, hydration under one read snapshot. |
 | `highlight.odin` | Counted spans with byte offsets on scalar boundaries. |
-| `search_test.odin` | Offline tests (`odin test search -vet -out:.raven/search-tests`). |
+| `search_test.odin` | Offline tests (`mise run test:search`). |
 | `Query.lean` | Model of quoting, strict conjunction and merge, with proofs. |
 | `index.qnt` | Independent model of mutation visibility and scoping. |
 | `replay/main.odin` | Replays Quint traces on a fresh real memory index. |

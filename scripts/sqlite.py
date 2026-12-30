@@ -1,4 +1,4 @@
-"""Generate and compile the pinned SQLite amalgamation, entirely under .raven."""
+"""Generate and compile the pinned SQLite amalgamation, entirely under the checkout's lib/."""
 from pathlib import Path
 import fcntl
 import hashlib
@@ -10,8 +10,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 src = root / "vendor/sqlite"
-out = root / ".raven"
-resolver = root / "vendor/raven/cli/build_paths.py"
+out = root / "lib"
 archive = out / "libhako_sqlite.a"
 amalgamation = out / "amalgamation"
 files = (amalgamation / "sqlite3.c", amalgamation / "sqlite3.h", archive)
@@ -29,11 +28,12 @@ def digest(path):
     return checksum.hexdigest()
 
 def prepare_output():
-    # Raven's pinned resolver owns .raven and _apalache-out placement. Run it
-    # before any output exists so direct callers honor the configured root.
-    # It fails closed on conflicts and reuses a valid warm link untouched.
-    subprocess.run([sys.executable, "-IB", str(resolver),
-                    "--project", str(root)], check=True)
+    # Only a real directory of this checkout. A concurrent first build may win.
+    try:
+        out.mkdir()
+    except FileExistsError:
+        if out.is_symlink() or not out.is_dir():
+            raise SystemExit(f"{out} is not a directory; move it away before building SQLite")
 
 
 def main():
@@ -43,8 +43,8 @@ def main():
 
 def build_locked():
     # The application and standalone tests may build this checkout at once.
-    # Keep the inode in place so every waiter locks the same file, including
-    # when .raven is a symlink. Recheck the cache only after taking the lock.
+    # Keep the inode in place so every waiter locks the same file.
+    # Recheck the cache only after taking the lock.
     # A warm cache can be mounted read-only by a dependent verifier.
     # flock still synchronizes on the existing inode in this mode.
     path = out / "sqlite-build.lock"
