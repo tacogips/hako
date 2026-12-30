@@ -2,6 +2,7 @@
   "version": 1,
   "replays": {
     "search/replay": {
+      "inputs": ["lib/libhako_sqlite.a"],
       "models": ["search/index.qnt"],
       "flags": ["-vet", "-vet-packages:main,search"]
     }
