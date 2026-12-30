@@ -1,5 +1,4 @@
-"""Generate and compile the pinned SQLite amalgamation, entirely under .raven."""
-import argparse
+"""Generate and compile the pinned SQLite amalgamation, entirely under the checkout's lib/."""
 from pathlib import Path
 import fcntl
 import hashlib
@@ -11,8 +10,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 src = root / "vendor/sqlite"
-out = root / ".raven"
-bootstrap = root / "scripts/build_raven.py"
+out = root / "lib"
 archive = out / "libhako_sqlite.a"
 amalgamation = out / "amalgamation"
 files = (amalgamation / "sqlite3.c", amalgamation / "sqlite3.h", archive)
@@ -29,26 +27,24 @@ def digest(path):
             checksum.update(chunk)
     return checksum.hexdigest()
 
-def prepare_output(raven):
-    # Prepare through Raven so direct calls also honor the checkout's build root.
-    if raven is None:
-        subprocess.run([sys.executable, "-B", str(bootstrap), "prepare"], check=True)
-    else:
-        subprocess.run([raven, "builds", "prepare", "--project", root], check=True)
+def prepare_output():
+    # Only a real directory of this checkout. A concurrent first build may win.
+    try:
+        out.mkdir()
+    except FileExistsError:
+        if out.is_symlink() or not out.is_dir():
+            raise SystemExit(f"{out} is not a directory; move it away before building SQLite")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--raven", type=Path, help="use an already built Raven CLI")
-    args = parser.parse_args()
-    prepare_output(args.raven.resolve(strict=True) if args.raven is not None else None)
+    prepare_output()
     build_locked()
 
 
 def build_locked():
     # The application and standalone tests may build this checkout at once.
-    # Keep the inode in place so every waiter locks the same file, including
-    # when .raven is a symlink. Recheck the cache only after taking the lock.
+    # Keep the inode in place so every waiter locks the same file.
+    # Recheck the cache only after taking the lock.
     # A warm cache can be mounted read-only by a dependent verifier.
     # flock still synchronizes on the existing inode in this mode.
     path = out / "sqlite-build.lock"

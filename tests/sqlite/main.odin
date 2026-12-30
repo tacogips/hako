@@ -4,7 +4,7 @@ package main
 import "core:c"
 import "core:fmt"
 
-foreign import sqlite "../../.raven/libhako_sqlite.a"
+foreign import sqlite "../../lib/libhako_sqlite.a"
 
 @(default_calling_convention="c")
 foreign sqlite {

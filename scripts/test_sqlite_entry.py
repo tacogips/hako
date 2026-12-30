@@ -1,8 +1,8 @@
-"""Direct callers of scripts/sqlite.py honor Raven's configured output root.
+"""Direct callers of scripts/sqlite.py write only to lib/ of their checkout.
 
-Each case runs the real script and the pinned resolver in a private fixture
-checkout, with an unrelated working directory and an empty HOME. All storage
-lives under the checkout's prepared .raven output, never system temp.
+Each case runs the real script in a private fixture checkout without Raven,
+with an unrelated working directory and an empty HOME. All storage lives in
+the private directory of `raven builds run`, never in system temp.
 """
 import os
 from pathlib import Path
@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
-BOOTSTRAP = "scripts/build_raven.py"
+SCRATCH = os.environ["RAVEN_RUN_DIR"]
 
 
 def snapshot(path):
@@ -22,17 +22,14 @@ def snapshot(path):
 
 class DirectEntry(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="entry with spaces ", dir=REPO / ".raven")
+        self.tmp = tempfile.TemporaryDirectory(prefix="entry with spaces ", dir=SCRATCH)
         self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name).resolve()
         self.checkout = base / "check out"
-        for rel in ("scripts/sqlite.py", "scripts/odin_paths.py", BOOTSTRAP):
-            dest = self.checkout / rel
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(REPO / rel, dest)
-        vendor = self.checkout / "vendor"
-        vendor.mkdir()
-        (vendor / "raven").symlink_to(REPO / "vendor/raven", target_is_directory=True)
+        script = self.checkout / "scripts/sqlite.py"
+        script.parent.mkdir(parents=True)
+        shutil.copy2(REPO / "scripts/sqlite.py", script)
+        self.lib = self.checkout / "lib"
         self.home = base / "home"
         self.cwd = base / "elsewhere"
         self.root = base / "external root"
@@ -43,78 +40,88 @@ class DirectEntry(unittest.TestCase):
         self.env = {"PATH": os.environ["PATH"], "HOME": str(self.home),
                     "XDG_CONFIG_HOME": str(self.home / "config"),
                     "TMPDIR": str(scratch), "TMP": str(scratch), "TEMP": str(scratch),
-                    "RAVEN_BUILD_ROOT": str(self.root),
-                    "ODIN_BUILD_ROOT": str(base / "odin builds")}
+                    "RAVEN_BUILD_ROOT": str(self.root)}
 
-    def run_script(self, name="scripts/sqlite.py"):
-        return subprocess.run([sys.executable, "-B", str(self.checkout / name)], cwd=self.cwd,
+    def run_script(self):
+        return subprocess.run([sys.executable, "-B", str(self.checkout / "scripts/sqlite.py")], cwd=self.cwd,
                               env=self.env, capture_output=True, text=True)
 
-    def expected(self):
-        out = subprocess.check_output(
-            [REPO / ".raven/raven", "builds", "path", "--project", self.checkout],
-            env=self.env, text=True, cwd=self.cwd)
-        return Path(out.strip())
-
     def assert_untouched_elsewhere(self):
-        self.assertEqual(snapshot(self.home), [])
-        self.assertEqual(snapshot(self.cwd), [])
+        for path in (self.home, self.cwd, self.root):
+            self.assertEqual(snapshot(path), [])
 
-    def test_cold_run_prepares_links_before_sqlite_failure(self):
-        result = self.run_script()
-        self.assertNotEqual(result.returncode, 0)  # vendor/sqlite is absent
-        target = self.expected()
-        self.assertTrue(str(target).startswith(str(self.root)))
-        local = self.checkout / ".raven"
-        paired = self.checkout / "_apalache-out"
-        self.assertTrue(local.is_symlink())
-        self.assertEqual(local.resolve(), target.resolve())
-        self.assertTrue(paired.is_symlink())
-        self.assertEqual(paired.resolve(), (target / "_apalache-out").resolve())
+    def assert_reached_sqlite(self, result):
+        # vendor/sqlite is absent, so the run ends there and not at the output.
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("vendor/sqlite", result.stderr)
+
+    def test_cold_run_writes_only_lib(self):
+        self.assert_reached_sqlite(self.run_script())
+        self.assertFalse(self.lib.is_symlink())
+        self.assertEqual(snapshot(self.checkout),
+                         ["lib", "lib/sqlite-build.lock", "scripts", "scripts/sqlite.py"])
         self.assert_untouched_elsewhere()
 
-    def test_warm_repeat_keeps_links_and_cache_entries(self):
-        self.run_script()
-        local = self.checkout / ".raven"
-        target = local.resolve()
-        before = (snapshot(target), os.lstat(local).st_ino, os.lstat(local).st_mtime_ns)
-        self.run_script()
-        after = (snapshot(target), os.lstat(local).st_ino, os.lstat(local).st_mtime_ns)
-        self.assertEqual(before, after)
+    def test_warm_repeat_keeps_directory_and_lock(self):
+        def state():
+            return [(p.lstat().st_ino, p.lstat().st_mtime_ns) for p in (self.lib, self.lib / "sqlite-build.lock")]
+        self.assert_reached_sqlite(self.run_script())
+        before = state()
+        self.assert_reached_sqlite(self.run_script())
+        self.assertEqual(state(), before)
+        self.assert_untouched_elsewhere()
 
-    def test_real_directory_conflict_is_untouched(self):
-        real = self.checkout / ".raven"
-        real.mkdir()
-        (real / "sentinel").write_text("keep")
+    def refused(self):
         result = self.run_script()
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(real.is_symlink())
-        self.assertEqual(snapshot(real), ["sentinel"])
-        self.assertEqual((real / "sentinel").read_text(), "keep")
-        self.assertEqual(snapshot(self.root), [])
+        self.assertIn("is not a directory", result.stderr)
         self.assert_untouched_elsewhere()
 
-    def test_link_to_previous_root_is_untouched(self):
-        old = self.checkout.parent / "old root" / "slot"
-        old.mkdir(parents=True)
+    def test_file_in_the_way_is_untouched(self):
+        self.lib.write_text("keep")
+        self.refused()
+        self.assertEqual(self.lib.read_text(), "keep")
+
+    def test_link_in_the_way_is_untouched(self):
+        old = self.checkout.parent / "old root"
+        old.mkdir()
         (old / "sentinel").write_text("keep")
-        (self.checkout / ".raven").symlink_to(old, target_is_directory=True)
-        result = self.run_script()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(os.readlink(self.checkout / ".raven"), str(old))
+        self.lib.symlink_to(old, target_is_directory=True)
+        self.refused()
+        self.assertEqual(os.readlink(self.lib), str(old))
         self.assertEqual(snapshot(old), ["sentinel"])
-        self.assertEqual(snapshot(self.root), [])
-        self.assert_untouched_elsewhere()
 
     def test_dangling_link_is_untouched(self):
         gone = self.checkout.parent / "gone"
-        (self.checkout / ".raven").symlink_to(gone, target_is_directory=True)
-        result = self.run_script()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(os.readlink(self.checkout / ".raven"), str(gone))
+        self.lib.symlink_to(gone, target_is_directory=True)
+        self.refused()
+        self.assertEqual(os.readlink(self.lib), str(gone))
         self.assertFalse(gone.exists())
-        self.assertEqual(snapshot(self.root), [])
-        self.assert_untouched_elsewhere()
+
+    def test_old_raven_entries_are_ignored(self):
+        # An older checkout has a link or a directory .raven. Neither decides anything now.
+        entry = self.checkout / ".raven"
+        old = self.checkout.parent / "old root"
+        old.mkdir()
+        (old / "libhako_sqlite.a").write_text("keep")
+        for kind in ("link", "dangling", "directory"):
+            with self.subTest(kind):
+                if kind == "directory":
+                    entry.mkdir()
+                    (entry / "libhako_sqlite.a").write_text("keep")
+                else:
+                    entry.symlink_to(old if kind == "link" else old / "gone", target_is_directory=True)
+                self.assert_reached_sqlite(self.run_script())
+                self.assertEqual(snapshot(old), ["libhako_sqlite.a"])
+                self.assertEqual((old / "libhako_sqlite.a").read_text(), "keep")
+                if kind == "directory":
+                    self.assertEqual(snapshot(entry), ["libhako_sqlite.a"])
+                    self.assertEqual((entry / "libhako_sqlite.a").read_text(), "keep")
+                else:
+                    self.assertEqual(os.readlink(entry), str(old if kind == "link" else old / "gone"))
+                    self.assertFalse((old / "gone").exists())
+                    entry.unlink()
+                self.assert_untouched_elsewhere()
 
     def test_import_creates_no_output(self):
         code = """
@@ -130,15 +137,6 @@ spec.loader.exec_module(module)
                                 cwd=self.cwd, env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(snapshot(self.checkout), before)
-        self.assertEqual(snapshot(self.root), [])
-        self.assert_untouched_elsewhere()
-
-    def test_unavailable_resolver_fails_closed(self):
-        (self.checkout / BOOTSTRAP).unlink()
-        result = self.run_script()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse(os.path.lexists(self.checkout / ".raven"))
-        self.assertEqual(snapshot(self.root), [])
         self.assert_untouched_elsewhere()
 
 

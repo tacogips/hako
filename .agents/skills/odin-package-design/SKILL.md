@@ -46,16 +46,14 @@ one real call site before moving code.
    mise exec -- python .agents/skills/odin-package-design/scripts/deps.py counter
    ```
 
-   Build the vendored CLI with `mise run build:raven` before running the
-   helper directly. The helper checks the configured output directory
-   and prepares Raven's output links through the native CLI. If placement
-   conflicts with the configuration, inspect the links before retrying.
-   The helper never migrates existing data.
+   Build the pinned command with `mise run build:raven` and prepare the
+   archive with `mise run build:sqlite` before invoking the helper directly.
+   The helper obtains the output directory from `raven home --create`.
 
    Replace `counter` with the actual entry directory. Reproduce local
    collection flags with `--collection name=path` for each collection.
    Pass each project-defined compiler attribute as `--attribute NAME`.
-   The helper builds an object under .raven and reports the repository
+   The helper builds an object in Raven's output directory and reports the repository
    directories in the compiler's source list. For example, add
    `--forbid vendor/gui` to check a headless library or `--require counter`
    for its consumer. This is a transitive source list for one build.

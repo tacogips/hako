@@ -124,7 +124,7 @@ obligations for the next phase, with no claim of passing implementation tests.
    lengths, overflow and invalid records before mutation. Empty fields are
    valid. Do not silently truncate terms or treat bad input as a miss.
 6. **ABI.** Link only the coordinator archive with
-   `foreign import sqlite "../.raven/libhako_sqlite.a"` in search/*.odin.
+   `foreign import sqlite "../lib/libhako_sqlite.a"` in search/*.odin.
    Use C calling convention, opaque pointers, C int, i64 rowids and f64
    scores. Bind every value, including MATCH expressions and limits, to
    fixed SQL. Use explicit checked byte lengths and SQLITE_TRANSIENT for
@@ -223,15 +223,15 @@ field. Empty text has no spans.
   Apply only inputs. After init and every action compare status, get payloads
   and actual query key sets for all bounded probes, including stale tokens,
   page filters and duplicates. Copy retained step data before arena release.
-  Report first divergence, seed and ITF path. Shrink and replay failures under
-  .raven. Bounded replay gives evidence for those traces only.
+  Report first divergence, seed and ITF path. Use Raven's output directory to
+  shrink and replay failures. Bounded replay gives evidence for those traces only.
 
 ## Offline acceptance matrix
 
 | Area | Fixture and required observation |
 |---|---|
 | Link and persistence | Build with the pinned archive, confirm no dynamic system SQLite dependency. Exercise both FTS5 tokenizers, independent memory handles, file close/reopen and identical stored UTF-8 fields and metadata. |
-| Files | In a unique owned directory under .raven test unrelated text, empty file, foreign SQLite, unsupported version, symlink and corrupt input. Refuse each and compare bytes. Keep journals beside the test DB, SQLite temp storage in memory and cleanup limited to owned fixtures. |
+| Files | In the private directory of `raven builds run`, test unrelated text, empty file, foreign SQLite, unsupported version, symlink and corrupt input. Refuse each and compare bytes. Keep journals beside the test DB, SQLite temp storage in memory and cleanup limited to owned fixtures. |
 | Mutation | Replace all fields and move a message. Old word, trigram and short hits vanish. Repeat remove, rebuild in reverse order and clear one partition. Verify get and search across reopen. |
 | Failure | Reject mixed-scope and duplicate batches. Force failure after the first write and a busy commit with a second connection. Check old rows and both indexes, reader snapshots, later successful writes, statement cleanup and allocator leaks. |
 | Scope | Reuse ids and terms across books, kinds and pages. Add higher-ranked foreign rows with limit 1. Test every stage and get, page zero, no filter, metadata-only miss and out-of-scope exact hits failing to suppress local fallback. |
@@ -243,15 +243,13 @@ field. Empty text has no spans.
 | Formal checks | Prove the stated Lean properties, check safe and replay seeded traces. A deliberately missing scope predicate or stale posting must be detected by a scoped probe. Record bounds and actual trace coverage separately from proofs. |
 
 Run in the foreground from the Hako root after implementation. The coordinator
-owns the full suite. Keep each complete log and final exit status under
-.raven using unique paths. An interrupted or incomplete log is inconclusive.
+owns the full suite. Keep each complete log and final exit status in Raven's
+output directory using unique paths. An interrupted or incomplete log is
+inconclusive.
 
 ```sh
-mise run build:sqlite
-odin test search -vet -out:.raven/search-tests
-.raven/raven lean prove search/Query.lean
-.raven/raven quint check search/index.qnt
-RAVEN_RUNNER=search/replay .raven/raven quint test search/index.qnt safe 100 60 12345
+mise run test:search
+mise run verify:formal
 mise run test
 ```
 

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "replays": {
+    "search/replay": {
+      "models": ["search/index.qnt"],
+      "flags": ["-vet", "-vet-packages:main,search"]
+    }
+  }
+}

@@ -6,7 +6,7 @@ SQLite dedicates the deliverable library, the extension sources and the
 amalgamation to the public domain. See [the upstream statement](https://sqlite.org/copyright.html)
 and [the source repository license](vendor/sqlite/LICENSE.md).
 
-The macOS build generates sqlite3.c and sqlite3.h in .raven/amalgamation.
+The macOS build generates sqlite3.c and sqlite3.h in `lib/amalgamation`.
 Only sqlite3.c enters the static archive as sqlite3.o. The build disables
 extension loading. No Groonga, LGPL tokenizer or external search service is
 part of the library. The macOS link probe allows only libSystem dynamically.
